@@ -1256,7 +1256,7 @@ const FinanceReports: React.FC = () => {
                 </p>
               </div>
 
-              {/* 3. Laba Ditahan Setelah Prive */}
+              {/* 3. Laba Ditahan Setelah Prive & Bagi Hasil */}
               <div className="p-4 rounded-2xl bg-slate-50/90 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   <span>Laba Ditahan Bersih</span>
@@ -1266,30 +1266,40 @@ const FinanceReports: React.FC = () => {
                   {formatCurrency(profitAllocation.retainedProfitAfterPrive)}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  Laba Bersih {formatCurrency(profitAllocation.netProfit)} − Prive
+                  {profitAllocation.investorPaidTotal > 0
+                    ? `Laba ${formatCurrency(profitAllocation.netProfit)} − Prive & Investor`
+                    : `Laba Bersih ${formatCurrency(profitAllocation.netProfit)} − Prive`}
                 </p>
               </div>
 
-              {/* 4. CapEx / Investor */}
+              {/* 4. Investor / CapEx */}
               <div className="p-4 rounded-2xl bg-slate-50/90 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   <span>
-                    {profitAllocation.investorSharePercent > 0
-                      ? `Porsi Investor (${profitAllocation.investorSharePercent}%) & CapEx`
+                    {profitAllocation.investorSharePercent > 0 || profitAllocation.investorPaidTotal > 0
+                      ? `Sisa Hak Investor (${profitAllocation.investorSharePercent}%)`
                       : "Pengeluaran CapEx Terpisah"}
                   </span>
                   <Building2 className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
                 </div>
-                <p className="text-xl font-black font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                <p
+                  className={`text-xl font-black font-mono tabular-nums ${
+                    profitAllocation.investorSharePercent > 0 || profitAllocation.investorPaidTotal > 0
+                      ? profitAllocation.investorRemainingEntitlement >= 0
+                        ? "text-brand-700 dark:text-brand-300"
+                        : "text-rose-600 dark:text-rose-300"
+                      : "text-slate-900 dark:text-slate-100"
+                  }`}
+                >
                   {formatCurrency(
-                    profitAllocation.investorSharePercent > 0
-                      ? profitAllocation.investorShareAmount
+                    profitAllocation.investorSharePercent > 0 || profitAllocation.investorPaidTotal > 0
+                      ? profitAllocation.investorRemainingEntitlement
                       : profitAllocation.capexExpense
                   )}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  {profitAllocation.investorSharePercent > 0
-                    ? `CapEx periode: ${formatCurrency(profitAllocation.capexExpense)}`
+                  {profitAllocation.investorSharePercent > 0 || profitAllocation.investorPaidTotal > 0
+                    ? `Porsi: ${formatCurrency(profitAllocation.investorShareAmount)} − Dibayar: ${formatCurrency(profitAllocation.investorPaidTotal)} • CapEx: ${formatCurrency(profitAllocation.capexExpense)}`
                     : "Pembelian alat/aset tidak memotong Net Profit"}
                 </p>
               </div>

@@ -73,6 +73,15 @@ export const parseLocalizedNumber = (val: unknown): number => {
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
+/**
+ * Mengonversi objek Date hasil parsing SheetJS (`cellDates: true`) ke YYYY-MM-DD secara akurat.
+ * Dibulatkan ke jam terdekat untuk mengkompensasi offset LMT historis 1900 pada SheetJS (mis. 15:59:24Z di WITA).
+ */
+export const formatSheetJsDateYmd = (val: Date): string => {
+  const rounded = new Date(Math.round(val.getTime() / 3600000) * 3600000);
+  return `${rounded.getFullYear()}-${pad2(rounded.getMonth() + 1)}-${pad2(rounded.getDate())}`;
+};
+
 const isValidCalendarDate = (y: number, m: number, d: number): boolean => {
   if (y < 1990 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
   const dt = new Date(Date.UTC(y, m - 1, d));
@@ -86,9 +95,7 @@ const isValidCalendarDate = (y: number, m: number, d: number): boolean => {
 export const parseFlexibleDateYmd = (val: unknown): string | null => {
   if (val === null || val === undefined || val === "") return null;
   if (val instanceof Date && !Number.isNaN(val.getTime())) {
-    // Tambahkan 12 jam bila tepat tengah malam UTC agar aman dari pergeseran menit SheetJS
-    const rounded = new Date(Math.round(val.getTime() / 60000) * 60000);
-    return getLocalDateString(rounded, DEFAULT_STORE_TIMEZONE);
+    return formatSheetJsDateYmd(val);
   }
   if (typeof val === "number" && Number.isFinite(val) && val >= 25000 && val <= 65000) {
     const ms = Date.UTC(1899, 11, 30) + Math.floor(val) * 86400000;
@@ -130,8 +137,7 @@ export const parseFlexibleDateYmd = (val: unknown): string | null => {
 
 const normalizeCellVal = (val: unknown): any => {
   if (val instanceof Date && !Number.isNaN(val.getTime())) {
-    const d = new Date(Math.round(val.getTime() / 60000) * 60000);
-    return getLocalDateString(d, DEFAULT_STORE_TIMEZONE);
+    return formatSheetJsDateYmd(val);
   }
   return val;
 };

@@ -1353,15 +1353,27 @@ export function isNonOperationalCashTransaction(
     cat.includes("prive") ||
     cat.includes("setoran modal") ||
     cat.includes("penarikan modal") ||
+    cat.includes("bagi hasil") ||
+    cat.includes("dividen") ||
+    cat.includes("profit sharing") ||
+    cat.includes("pembagian investor") ||
+    cat.includes("distribusi investor") ||
+    cat.includes("pembagian laba") ||
     desc.startsWith("transfer:") ||
     desc.startsWith("opening:") ||
     desc.includes("prive owner") ||
     desc.includes("setoran modal") ||
     desc.includes("penarikan modal") ||
+    desc.includes("bagi hasil investor") ||
+    desc.includes("dividen") ||
+    desc.includes("profit sharing") ||
     ref.startsWith("TRF-") ||
     ref.startsWith("TRANSFER:") ||
     ref.startsWith("OPENING-") ||
-    ref.startsWith("OPENING:")
+    ref.startsWith("OPENING:") ||
+    ref.startsWith("PRIVE-") ||
+    ref.startsWith("INVESTOR-SHARE:") ||
+    ref.startsWith("DIVIDEN:")
   );
 }
 
@@ -2456,16 +2468,45 @@ export function recoverOrphanCashAccountsAndCategories(
 
 /** Mengecek apakah transaksi kas keluar adalah penarikan modal / prive Owner. */
 export function isOwnerPriveCashTransaction(
-  t: Pick<CashTransaction, "type" | "category" | "description">
+  t: Pick<CashTransaction, "type" | "category" | "description" | "referenceId">
 ): boolean {
   if (t.type !== "CASH_OUT") return false;
   const cat = String(t.category || "").trim().toLowerCase();
   const desc = String(t.description || "").trim().toLowerCase();
+  const ref = String(t.referenceId || "").trim().toUpperCase();
   return (
+    ref.startsWith("PRIVE-") ||
     cat.includes("prive") ||
     cat.includes("penarikan modal") ||
+    cat.includes("penarikan owner") ||
+    cat.includes("bagi hasil owner") ||
     desc.includes("prive") ||
-    desc.includes("penarikan modal")
+    desc.includes("penarikan modal") ||
+    desc.includes("bagi hasil owner")
+  );
+}
+
+/** Mengecek apakah transaksi kas keluar adalah pembagian keuntungan / dividen Investor. */
+export function isInvestorDistributionCashTransaction(
+  t: Pick<CashTransaction, "type" | "category" | "description" | "referenceId">
+): boolean {
+  if (t.type !== "CASH_OUT") return false;
+  const cat = String(t.category || "").trim().toLowerCase();
+  const desc = String(t.description || "").trim().toLowerCase();
+  const ref = String(t.referenceId || "").trim().toUpperCase();
+  return (
+    ref.startsWith("INVESTOR-SHARE:") ||
+    ref.startsWith("DIVIDEN:") ||
+    cat.includes("bagi hasil investor") ||
+    cat.includes("dividen") ||
+    cat.includes("profit sharing") ||
+    cat.includes("pembagian investor") ||
+    cat.includes("distribusi investor") ||
+    cat.includes("bayar investor") ||
+    desc.includes("bagi hasil investor") ||
+    desc.includes("dividen") ||
+    desc.includes("profit sharing") ||
+    desc.includes("distribusi investor")
   );
 }
 
@@ -2508,6 +2549,8 @@ export interface OwnerProfitAllocationResult {
   ownerShareAmount: number;
   reserveShareAmount: number;
   investorShareAmount: number;
+  investorPaidTotal: number;
+  investorRemainingEntitlement: number;
   ownerPriveTotal: number;
   ownerRemainingEntitlement: number;
   savingsDepositTotal: number;
@@ -2543,6 +2586,12 @@ export function computeOwnerProfitAllocation(params: {
       .reduce((sum, t) => sum + (Number(t.amount) || 0), 0)
   );
 
+  const investorPaidTotal = Math.round(
+    txs
+      .filter((t) => isInvestorDistributionCashTransaction(t))
+      .reduce((sum, t) => sum + (Number(t.amount) || 0), 0)
+  );
+
   const savingsFlow = computePeriodSavingsFlow("ALL", params.cashAccounts || [], txs);
   const savingsDepositTotal = Math.round(savingsFlow.savingsDeposit || 0);
   const savingsWithdrawalTotal = Math.round(savingsFlow.savingsWithdrawal || 0);
@@ -2572,6 +2621,8 @@ export function computeOwnerProfitAllocation(params: {
     ownerShareAmount,
     reserveShareAmount,
     investorShareAmount,
+    investorPaidTotal,
+    investorRemainingEntitlement: investorShareAmount - investorPaidTotal,
     ownerPriveTotal,
     ownerRemainingEntitlement: ownerShareAmount - ownerPriveTotal,
     savingsDepositTotal,
@@ -2579,7 +2630,7 @@ export function computeOwnerProfitAllocation(params: {
     netSavingsAllocation,
     reserveRemainingToTransfer: reserveShareAmount - netSavingsAllocation,
     capexExpense,
-    retainedProfitAfterPrive: netProfit - ownerPriveTotal,
+    retainedProfitAfterPrive: netProfit - ownerPriveTotal - investorPaidTotal,
   };
 }
 

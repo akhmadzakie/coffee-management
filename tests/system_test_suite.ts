@@ -74,6 +74,7 @@ import {
   parseBankStatementCsv,
   isSalesCashTransaction,
   computeRevenueCategoryBreakdown,
+  isInvestorDistributionCashTransaction,
 } from "../src/utils/financeMetrics";
 import {
   sanitizeIngredientRecord,
@@ -173,6 +174,7 @@ import {
   parseLocalizedNumber,
   parseFlexibleDateYmd,
   matchAndNormalizeImportRows,
+  formatSheetJsDateYmd,
 } from "../src/utils/genericImport";
 import {
   buildMenuImportPlan,
@@ -6761,6 +6763,150 @@ test("49e. computeRevenueCategoryBreakdown memisahkan Rekap gabungan otomatis & 
   assert.strictEqual(m1Map.get("combined-sales-gap")?.amount, 200000);
   assert.strictEqual(m1Map.get("cat-pendapatan-lain")?.amount, 200000);
   assert.strictEqual(mode1.totalRevenueCashIn, 1200000);
+});
+
+// -------------------------------------------------------------
+// TEST SUITE 50: INVESTOR DISTRIBUTION, EXCEL DATE SHIFT & ROUND 2 REGRESSIONS
+// -------------------------------------------------------------
+console.log("\n[Suite 50] Investor Profit Sharing & Round 2 Regression Fixes...");
+
+test("50a. Bagi Hasil Investor bersifat non-operasional (tidak memotong OPEX/Net Profit) dan menghitung sisa hak investor", () => {
+  const cashTxs: CashTransaction[] = [
+    { id: "c-sale", accountId: "bank-1", type: "CASH_IN", date: "2026-06-10", amount: 10000000, description: "Omzet", category: "Penjualan Toko", categoryId: "cat-penjualan" },
+    { id: "c-opex", accountId: "bank-1", type: "CASH_OUT", date: "2026-06-11", amount: 2000000, description: "Listrik", category: "Listrik & PLN", categoryId: "cat-listrik" },
+    { id: "c-prive", accountId: "bank-1", type: "CASH_OUT", date: "2026-06-20", amount: 1500000, description: "Prive Owner: Owner Utama", category: "Prive Owner", referenceId: "PRIVE-OWNER:1" },
+    { id: "c-inv", accountId: "bank-1", type: "CASH_OUT", date: "2026-06-21", amount: 1000000, description: "Bagi Hasil Investor: Pak Budi", category: "Bagi Hasil Investor", referenceId: "INVESTOR-SHARE:1" },
+  ];
+
+  // Baik Prive maupun Bagi Hasil Investor harus terdeteksi non-operasional agar tidak memotong Laba Bersih P&L
+  assert.strictEqual(isNonOperationalCashTransaction(cashTxs[2]), true);
+  assert.strictEqual(isNonOperationalCashTransaction(cashTxs[3]), true);
+  assert.strictEqual(isInvestorDistributionCashTransaction(cashTxs[3]), true);
+
+  const summary = computePeriodFinancialSummary({
+    period: "2026-06",
+    salesTransactions: [],
+    dailySalesRecaps: [],
+    cashTransactions: cashTxs,
+    expenseCategories: [],
+    payrollRecords: [],
+    recipes: [],
+    ingredients: [],
+    products: [],
+    stockOpnames: [],
+    stockOpnameItems: [],
+    purchaseOrders: [],
+    cashAccounts: [{ id: "bank-1", name: "Bank BCA", type: "BANK", isDefault: false }],
+  });
+  assert.strictEqual(summary.totalOperationalCashOut, 2000000);
+  assert.strictEqual(summary.totalGeneralOpsExpense, 0);
+
+  const alloc = computeOwnerProfitAllocation({
+    netProfit: 10000000,
+    cashTransactions: cashTxs,
+    cashAccounts: [{ id: "bank-1", name: "Bank BCA", type: "BANK", isDefault: false }],
+    ownerPercent: 50,
+    reservePercent: 20,
+    investorPercent: 30,
+  });
+  assert.strictEqual(alloc.ownerShareAmount, 5000000);
+  assert.strictEqual(alloc.ownerPriveTotal, 1500000);
+  assert.strictEqual(alloc.ownerRemainingEntitlement, 3500000);
+  assert.strictEqual(alloc.investorShareAmount, 3000000);
+  assert.strictEqual(alloc.investorPaidTotal, 1000000);
+  assert.strictEqual(alloc.investorRemainingEntitlement, 2000000);
+  assert.strictEqual(alloc.retainedProfitAfterPrive, 7500000);
+});
+
+test("50b. formatSheetJsDateYmd & parseFlexibleDateYmd membulatkan offset SheetJS 1900-LMT tanpa mundur 1 hari", () => {
+  // Simulasi Date yang dihasilkan SheetJS di WITA (15:59:24 UTC = 23:59:24 WITA, kurang 36 detik dari 00:00 hari target)
+  const lmtShiftedDate = new Date("2026-10-05T15:59:24.000Z");
+  const expectedLocal = new Date(Math.round(lmtShiftedDate.getTime() / 3600000) * 3600000);
+  const expectedStr = `${expectedLocal.getFullYear()}-${String(expectedLocal.getMonth() + 1).padStart(2, "0")}-${String(expectedLocal.getDate()).padStart(2, "0")}`;
+
+  assert.strictEqual(formatSheetJsDateYmd(lmtShiftedDate), expectedStr);
+  assert.strictEqual(parseFlexibleDateYmd(lmtShiftedDate), expectedStr);
+});
+
+test("50c. evaluateCashAccountProtection & protectCashAccountsOnSync memeriksa seluruh 6 kolom rekening Rekap Harian", () => {
+  const accounts: CashAccount[] = [
+    { id: "cash-main", name: "Laci Kasir", type: "CASH", isDefault: true },
+    { id: "bank-bca", name: "Bank BCA", type: "BANK", isDefault: false },
+    { id: "ewallet-qris", name: "QRIS Wallet", type: "E_WALLET", isDefault: false },
+  ];
+  const recaps: DailySalesRecap[] = [
+    {
+      id: "rcp-qris-only",
+      date: "2026-06-05",
+      shift: "PAGI",
+      cashAmount: 100000,
+      qrisAmount: 250000,
+      edcAmount: 0,
+      transferAmount: 0,
+      onlineDeliveryAmount: 0,
+      totalAmount: 350000,
+      cashAccountId: "cash-main",
+      bankAccountId: "bank-bca",
+      qrisAccountId: "ewallet-qris",
+      recordedBy: "Kasir",
+      createdAt: "2026-06-05T12:00:00Z",
+    },
+  ];
+
+  const prot = evaluateCashAccountProtection(accounts[2], accounts, [], recaps);
+  assert.strictEqual(prot.linkedRecapCount, 1);
+  assert.strictEqual(prot.canDelete, false);
+
+  const synced = protectCashAccountsOnSync(accounts.slice(0, 2), accounts, [], recaps);
+  assert.ok(synced.some((a) => a.id === "ewallet-qris"));
+});
+
+test("50d. groupImportedPurchaseOrders membawa unitMode/conversionFactor/notes & buildMenuImportPlan mengosongkan temp productId varian baru", () => {
+  const suppliers: Supplier[] = [
+    { id: "sup-1", name: "PT Dairy", contact: "08111", picName: "Ali", address: "BJM", notes: "" },
+  ];
+  const ingredients: Ingredient[] = [
+    {
+      id: "ing-milk",
+      code: "BHN-MLK",
+      name: "Fresh Milk",
+      category: "Dairy",
+      unit: "ml",
+      purchaseUnit: "Karton 12L",
+      conversionFactor: 12000,
+      currentStock: 0,
+      minStock: 1000,
+      costPerUnit: 20,
+    },
+  ];
+  const poPlan = groupImportedPurchaseOrders(
+    [
+      {
+        "No. PO": "PO-PACK-01",
+        Tanggal: "2026-06-15",
+        Supplier: "PT Dairy",
+        "Nama Bahan": "Fresh Milk",
+        "Jumlah Beli": 2,
+        Satuan: "Karton 12L",
+        "Harga Satuan": 240000,
+        Catatan: "Antar pagi",
+      },
+    ],
+    suppliers,
+    ingredients,
+    { existingPurchaseOrders: [], closedPeriods: [] }
+  );
+  assert.strictEqual(poPlan.ordersToCreate.length, 1);
+  assert.strictEqual(poPlan.ordersToCreate[0].items[0].unitMode, "PURCHASE");
+  assert.strictEqual(poPlan.ordersToCreate[0].items[0].conversionFactor, 12000);
+  assert.strictEqual(poPlan.ordersToCreate[0].notes, "Antar pagi");
+
+  const menuPlan = buildMenuImportPlan(
+    [{ "Nama Menu": "Croissant Choco", Divisi: "BAKER", "Kategori Menu": "PASTRY", "Nama Varian": "Regular", "Harga Jual": 28000 }],
+    []
+  );
+  assert.strictEqual(menuPlan.productsToCreate.length, 1);
+  assert.strictEqual(menuPlan.productsToCreate[0].variants[0].productId, "");
 });
 
 // -------------------------------------------------------------

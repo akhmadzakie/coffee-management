@@ -194,7 +194,15 @@ export function evaluateCashAccountProtection(
   account: CashAccount,
   allAccounts: CashAccount[],
   cashTransactions: CashTransaction[],
-  dailySalesRecaps: Pick<DailySalesRecap, "bankAccountId">[] = [],
+  dailySalesRecaps: Pick<
+    DailySalesRecap,
+    | "cashAccountId"
+    | "bankAccountId"
+    | "qrisAccountId"
+    | "edcAccountId"
+    | "transferAccountId"
+    | "onlineDeliveryAccountId"
+  >[] = [],
   paymentAccountMapping?: PaymentAccountMapping | null
 ): CashAccountProtection {
   const isDefaultCash =
@@ -218,7 +226,15 @@ export function evaluateCashAccountProtection(
 
   let linkedRecapCount = 0;
   for (const r of dailySalesRecaps) {
-    if (r?.bankAccountId === account.id) linkedRecapCount += 1;
+    const accIds = [
+      r?.cashAccountId,
+      r?.bankAccountId,
+      r?.qrisAccountId,
+      r?.edcAccountId,
+      r?.transferAccountId,
+      r?.onlineDeliveryAccountId,
+    ];
+    if (accIds.some((cid) => cid === account.id)) linkedRecapCount += 1;
   }
 
   let canDelete = true;
@@ -300,7 +316,14 @@ export function protectCashAccountsOnSync<
   incoming: T[],
   existingDb: T[],
   existingTxDb: Array<{ accountId?: string | null }>,
-  existingRecapsDb: Array<{ bankAccountId?: string | null }> = [],
+  existingRecapsDb: Array<{
+    cashAccountId?: string | null;
+    bankAccountId?: string | null;
+    qrisAccountId?: string | null;
+    edcAccountId?: string | null;
+    transferAccountId?: string | null;
+    onlineDeliveryAccountId?: string | null;
+  }> = [],
   paymentAccountMapping?: PaymentAccountMapping | null
 ): T[] {
   const txCountByAccount = new Map<string, number>();
@@ -312,9 +335,21 @@ export function protectCashAccountsOnSync<
 
   const recapCountByAccount = new Map<string, number>();
   for (const recap of existingRecapsDb) {
-    const bankId = String(recap?.bankAccountId || "");
-    if (!bankId) continue;
-    recapCountByAccount.set(bankId, (recapCountByAccount.get(bankId) || 0) + 1);
+    const ids = new Set<string>(
+      [
+        recap?.cashAccountId,
+        recap?.bankAccountId,
+        recap?.qrisAccountId,
+        recap?.edcAccountId,
+        recap?.transferAccountId,
+        recap?.onlineDeliveryAccountId,
+      ]
+        .map((v) => String(v || "").trim())
+        .filter(Boolean)
+    );
+    ids.forEach((id) => {
+      recapCountByAccount.set(id, (recapCountByAccount.get(id) || 0) + 1);
+    });
   }
 
   const mappedAccountIds = new Set<string>();

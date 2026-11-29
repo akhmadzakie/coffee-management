@@ -22,6 +22,7 @@ import {
   mergeDuplicateRecipeIngredients,
 } from "./syncSanitizers";
 import { inferProductGroup } from "./productSalesAnalytics";
+import { getIngredientPackagingChoices } from "./posDomainLogic";
 
 const makeId = (prefix: string) =>
   typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -194,7 +195,6 @@ export function buildMenuImportPlan(
       newProductsMap.set(lookupKey, draftProd);
     }
 
-    const tempProdId = makeId("prod");
     const dupDraftVar = draftProd.variants.find(
       (v) => v.name.trim().toLowerCase() === variantName.toLowerCase()
     );
@@ -206,7 +206,7 @@ export function buildMenuImportPlan(
     } else {
       draftProd.variants.push({
         id: makeId("var"),
-        productId: tempProdId,
+        productId: "",
         name: variantName,
         sku,
         price,
@@ -534,10 +534,21 @@ export function groupImportedPurchaseOrders(
     const dueDate =
       parseFlexibleDateYmd(row["Jatuh Tempo"] ?? row.dueDate) ||
       addDaysToLocalDate(dateYmd, 14);
-    const unit =
-      String(row["Satuan"] ?? row.unit ?? "").trim() ||
-      ing.purchaseUnit ||
-      ing.unit;
+    const rawUnitInput = String(row["Satuan"] ?? row.unit ?? "").trim();
+    const rawUnitLower = rawUnitInput.toLowerCase();
+    const pkgChoices = getIngredientPackagingChoices(ing);
+    const matchedPkg = rawUnitLower
+      ? pkgChoices.find(
+          (c) =>
+            c.unit.trim().toLowerCase() === rawUnitLower ||
+            c.label.trim().toLowerCase() === rawUnitLower
+        )
+      : pkgChoices.find((c) => c.mode === "PURCHASE") || pkgChoices[pkgChoices.length - 1];
+
+    const unit = matchedPkg?.unit || rawUnitInput || ing.purchaseUnit || ing.unit;
+    const unitMode: PurchaseOrderItem["unitMode"] = matchedPkg?.mode || "BASE";
+    const conversionFactor = matchedPkg && matchedPkg.factor > 0 ? matchedPkg.factor : 1;
+
     const notes = String(row["Catatan"] ?? row.notes ?? "").trim() || undefined;
     const subtotal = Math.round(qty * unitPrice);
 
@@ -555,6 +566,8 @@ export function groupImportedPurchaseOrders(
 
     grouped.get(groupKey)!.items.push({
       productId: ing.id,
+      unitMode,
+      conversionFactor,
       quantity: qty,
       unit,
       unitPrice,
@@ -581,6 +594,7 @@ export function groupImportedPurchaseOrders(
       paymentMethod: "TEMPO",
       dueDate: g.dueDate,
       amountPaid: 0,
+      ...(g.notes ? { notes: g.notes } : {}),
     });
   }
 

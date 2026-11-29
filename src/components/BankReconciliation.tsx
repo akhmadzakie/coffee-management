@@ -235,7 +235,8 @@ export const BankReconciliationComponent: React.FC = () => {
           const rawDebit = getVal(["debit", "keluar"]);
           const rawType = String(getVal(["jenis", "type", "dk", "d/k"]) ?? "").trim().toUpperCase();
 
-          let amount = Math.abs(Math.round(parseLocalizedNumber(rawNominal)));
+          const signedNominal = Math.round(parseLocalizedNumber(rawNominal));
+          let amount = Math.abs(signedNominal);
           let txType = rawType;
 
           if (amount <= 0) {
@@ -251,7 +252,7 @@ export const BankReconciliationComponent: React.FC = () => {
           }
 
           if (!dateYmd || amount <= 0) continue;
-          if (!txType) txType = "CREDIT";
+          if (!txType) txType = signedNominal < 0 ? "DEBIT" : "CREDIT";
           if (txType.includes("MASUK") || txType === "CR" || txType === "K" || txType === "KREDIT") {
             txType = "CREDIT";
           } else if (txType.includes("KELUAR") || txType === "DB" || txType === "D") {

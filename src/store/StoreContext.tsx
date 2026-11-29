@@ -1424,59 +1424,63 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
             }
             return {};
           };
-          const newSettings: Settings = {
-            ...s,
-            monthlyRevenueTarget: Number(s.monthlyRevenueTarget !== undefined ? s.monthlyRevenueTarget : 150000000),
-            targetBonusAmount: Number(s.targetBonusAmount !== undefined ? s.targetBonusAmount : 0),
-            divisionKpiBonusTarget: parseObj(s.divisionKpiBonusTarget),
-            scheduleApprovals: parseObj(s.scheduleApprovals),
-            leaderBarTasks: parseArr(s.leaderBarTasks),
-            leaderKitchenTasks: parseArr(s.leaderKitchenTasks),
-            leaderBakerTasks: parseArr(s.leaderBakerTasks),
-            managerTasks: parseArr(s.managerTasks),
-            leaderJobdeskAllowanceRules: parseArr(s.leaderJobdeskAllowanceRules).length > 0
-              ? parseArr(s.leaderJobdeskAllowanceRules)
-              : (settings?.leaderJobdeskAllowanceRules && settings.leaderJobdeskAllowanceRules.length > 0
-                  ? settings.leaderJobdeskAllowanceRules
-                  : DEFAULT_LEADER_ALLOWANCE_RULES),
-            shiftDefinitions: parseArr(s.shiftDefinitions).length > 0
-              ? parseArr(s.shiftDefinitions)
-              : (settings?.shiftDefinitions && settings.shiftDefinitions.length > 0
-                  ? settings.shiftDefinitions
-                  : DEFAULT_SHIFT_DEFINITIONS),
-            ingredientCategories: Array.isArray(s.ingredientCategories) && s.ingredientCategories.length > 0
-              ? s.ingredientCategories
-              : (settings?.ingredientCategories && settings.ingredientCategories.length > 0
-                  ? settings.ingredientCategories
-                  : DEFAULT_INGREDIENT_CATEGORIES),
-            ingredientCategoryDivisions:
-              s.ingredientCategoryDivisions &&
-              typeof s.ingredientCategoryDivisions === "object" &&
-              !Array.isArray(s.ingredientCategoryDivisions)
-                ? s.ingredientCategoryDivisions
-                : settings?.ingredientCategoryDivisions,
-            menuCategories:
-              s.menuCategories && typeof s.menuCategories === "object" && !Array.isArray(s.menuCategories)
-                ? s.menuCategories
-                : settings?.menuCategories,
-            dailySalesRecaps: Array.isArray(data.daily_sales_recaps)
-              ? data.daily_sales_recaps
-              : Array.isArray(s.dailySalesRecaps)
-              ? s.dailySalesRecaps
-              : settings?.dailySalesRecaps,
-            defaultOverheadPercent: s.defaultOverheadPercent !== undefined
-              ? Number(s.defaultOverheadPercent)
-              : (settings?.defaultOverheadPercent ?? 10),
-            enableStoreSalesBonus: s.enableStoreSalesBonus !== false,
-            enableLeaderAllowanceBonus: s.enableLeaderAllowanceBonus !== false,
-            enableKpiScoreBonus: Boolean(s.enableKpiScoreBonus),
-            posSupervisorPin: String(s.posSupervisorPin ?? ""),
-            autoDeductStockOnSale: s.autoDeductStockOnSale === true,
-            allowNegativeStockSale: s.allowNegativeStockSale !== false,
-            autoSeedDisabled: Boolean(s.autoSeedDisabled),
-            lastCleanedAt: s.lastCleanedAt ?? null,
-          };
-          setSettings(newSettings);
+          let computedSettingsToCache: Settings | null = null;
+          setSettings((prevSettings) => {
+            const newSettings: Settings = {
+              ...s,
+              monthlyRevenueTarget: Number(s.monthlyRevenueTarget !== undefined ? s.monthlyRevenueTarget : 150000000),
+              targetBonusAmount: Number(s.targetBonusAmount !== undefined ? s.targetBonusAmount : 0),
+              divisionKpiBonusTarget: parseObj(s.divisionKpiBonusTarget),
+              scheduleApprovals: parseObj(s.scheduleApprovals),
+              leaderBarTasks: parseArr(s.leaderBarTasks),
+              leaderKitchenTasks: parseArr(s.leaderKitchenTasks),
+              leaderBakerTasks: parseArr(s.leaderBakerTasks),
+              managerTasks: parseArr(s.managerTasks),
+              leaderJobdeskAllowanceRules: parseArr(s.leaderJobdeskAllowanceRules).length > 0
+                ? parseArr(s.leaderJobdeskAllowanceRules)
+                : (prevSettings?.leaderJobdeskAllowanceRules && prevSettings.leaderJobdeskAllowanceRules.length > 0
+                    ? prevSettings.leaderJobdeskAllowanceRules
+                    : DEFAULT_LEADER_ALLOWANCE_RULES),
+              shiftDefinitions: parseArr(s.shiftDefinitions).length > 0
+                ? parseArr(s.shiftDefinitions)
+                : (prevSettings?.shiftDefinitions && prevSettings.shiftDefinitions.length > 0
+                    ? prevSettings.shiftDefinitions
+                    : DEFAULT_SHIFT_DEFINITIONS),
+              ingredientCategories: Array.isArray(s.ingredientCategories) && s.ingredientCategories.length > 0
+                ? s.ingredientCategories
+                : (prevSettings?.ingredientCategories && prevSettings.ingredientCategories.length > 0
+                    ? prevSettings.ingredientCategories
+                    : DEFAULT_INGREDIENT_CATEGORIES),
+              ingredientCategoryDivisions:
+                s.ingredientCategoryDivisions &&
+                typeof s.ingredientCategoryDivisions === "object" &&
+                !Array.isArray(s.ingredientCategoryDivisions)
+                  ? s.ingredientCategoryDivisions
+                  : prevSettings?.ingredientCategoryDivisions,
+              menuCategories:
+                s.menuCategories && typeof s.menuCategories === "object" && !Array.isArray(s.menuCategories)
+                  ? s.menuCategories
+                  : prevSettings?.menuCategories,
+              dailySalesRecaps: Array.isArray(data.daily_sales_recaps)
+                ? data.daily_sales_recaps
+                : Array.isArray(s.dailySalesRecaps)
+                ? s.dailySalesRecaps
+                : prevSettings?.dailySalesRecaps,
+              defaultOverheadPercent: s.defaultOverheadPercent !== undefined
+                ? Number(s.defaultOverheadPercent)
+                : (prevSettings?.defaultOverheadPercent ?? 10),
+              enableStoreSalesBonus: s.enableStoreSalesBonus !== false,
+              enableLeaderAllowanceBonus: s.enableLeaderAllowanceBonus !== false,
+              enableKpiScoreBonus: Boolean(s.enableKpiScoreBonus),
+              posSupervisorPin: String(s.posSupervisorPin ?? ""),
+              autoDeductStockOnSale: s.autoDeductStockOnSale === true,
+              allowNegativeStockSale: s.allowNegativeStockSale !== false,
+              autoSeedDisabled: Boolean(s.autoSeedDisabled),
+              lastCleanedAt: s.lastCleanedAt ?? null,
+            };
+            computedSettingsToCache = newSettings;
+            return newSettings;
+          });
           if (!Array.isArray(data.daily_sales_recaps) && Array.isArray(s.dailySalesRecaps)) {
             const sortedLegacy = [...s.dailySalesRecaps].sort((a: DailySalesRecap, b: DailySalesRecap) =>
               b.date.localeCompare(a.date)
@@ -1487,7 +1491,9 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
             } catch {}
           }
           try {
-            localStorage.setItem("app_settings_cache", JSON.stringify(newSettings));
+            if (computedSettingsToCache) {
+              localStorage.setItem("app_settings_cache", JSON.stringify(computedSettingsToCache));
+            }
           } catch {}
         }
         if (Array.isArray(data.users) && data.users.length > 0)
@@ -1681,6 +1687,7 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
       return;
     }
 
+    lastActivityRef.current = Date.now();
     const resetActivity = () => { lastActivityRef.current = Date.now(); };
 
     // Dengarkan semua event aktivitas user
@@ -2019,6 +2026,7 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
 
       const { sessionKey } = getAuthStorageKeys();
       const token = localStorage.getItem(sessionKey) || deviceRef.current?.sessionId;
+      const sentSettingsVersion = dirtyVersionRef.current.get("settings") || 0;
       if (token) {
         fetch("/api/sync", {
           method: "POST",
@@ -2029,10 +2037,16 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
           body: JSON.stringify({
             settings: newSettings,
           }),
-        }).then((res) => {
-          if (res.ok && dirtyTablesRef.current.size <= 1) {
-            dirtyTablesRef.current.delete("settings");
-            hasLocalChanges.current = dirtyTablesRef.current.size > 0;
+        }).then(async (res) => {
+          if (res.ok) {
+            const resData = await res.json().catch(() => null);
+            if (resData?.v) {
+              serverVersionRef.current = resData.v;
+            }
+            if ((dirtyVersionRef.current.get("settings") || 0) === sentSettingsVersion) {
+              dirtyTablesRef.current.delete("settings");
+              hasLocalChanges.current = dirtyTablesRef.current.size > 0;
+            }
           }
         }).catch((err) => console.warn("Direct settings sync failed:", err));
       }
@@ -2808,7 +2822,7 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
       id,
       variants: (prod.variants || []).map((v) => ({
         ...v,
-        productId: v.productId || id,
+        productId: id,
       })),
       createdAt: new Date().toISOString(),
     };
@@ -3911,6 +3925,14 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
     const updated: DailySalesRecap = {
       ...target,
       bankAccountId: opts?.bankAccountId || target.bankAccountId || null,
+      ...(opts?.bankAccountId
+        ? {
+            qrisAccountId: opts.bankAccountId,
+            edcAccountId: opts.bankAccountId,
+            transferAccountId: opts.bankAccountId,
+            onlineDeliveryAccountId: opts.bankAccountId,
+          }
+        : {}),
       mdrFeeAmount:
         opts?.mdrFeeAmount !== undefined
           ? Math.round(Number(opts.mdrFeeAmount) || 0)

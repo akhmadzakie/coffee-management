@@ -906,7 +906,7 @@ export function HRManagement() {
           alphaDeductionPerDay,
           kpiBonusTarget,
           startDate,
-          endDate: endDate || getLocalDateString(),
+          endDate: endDate || null,
           status,
         });
         imported++;

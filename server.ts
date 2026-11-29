@@ -943,6 +943,7 @@ async function ensureTables() {
 async function startServer() {
   await ensureTables();
   const app = express();
+  app.set("trust proxy", 1);
   const PORT = Number(process.env.PORT) || 3000;
 
   app.use(compression({
@@ -1314,13 +1315,28 @@ async function startServer() {
     }
   };
 
+  const parseJsonObjectSafe = (val: unknown): Record<string, any> => {
+    if (val && typeof val === "object" && !Array.isArray(val)) {
+      return { ...(val as Record<string, any>) };
+    }
+    if (typeof val === "string" && val.trim()) {
+      try {
+        const parsed = JSON.parse(val);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return parsed;
+        }
+      } catch {}
+    }
+    return {};
+  };
+
   const sanitizeSettings = (
     st: any,
     existingRow?: any,
     isPrivilegedRole = true,
     isSuperAdmin = false
   ) => {
-    const divTarget = typeof st?.divisionKpiBonusTarget === "object" ? { ...st.divisionKpiBonusTarget } : {};
+    const divTarget = parseJsonObjectSafe(st?.divisionKpiBonusTarget);
     if (st?.leaderJobdeskAllowanceRules && Array.isArray(st.leaderJobdeskAllowanceRules)) {
       divTarget.__leaderAllowanceRules = st.leaderJobdeskAllowanceRules;
     }
@@ -1828,7 +1844,7 @@ async function startServer() {
 
     // 1. Jika tujuan UNLOCK layar kasir: cek juga PIN akun kasir yang sedang aktif
     if (purpose === "UNLOCK" && currentUserId) {
-      const activeOperator = allUsers.find((u: any) => u.id === currentUserId);
+      const activeOperator = allUsers.find((u: any) => u.id === currentUserId && !u.isSuspended);
       if (activeOperator && (activeOperator.pin === pinHash || activeOperator.pin === cleanPin)) {
         return {
           ok: true,
@@ -1849,7 +1865,7 @@ async function startServer() {
 
     // 3. Cek apakah PIN milik akun OWNER
     const matchedOwner = allUsers.find(
-      (u: any) => u.role === "OWNER" && (u.pin === pinHash || u.pin === cleanPin)
+      (u: any) => !u.isSuspended && u.role === "OWNER" && (u.pin === pinHash || u.pin === cleanPin)
     );
     if (matchedOwner) {
       if (purpose === "SUPERVISOR") {
@@ -1870,6 +1886,7 @@ async function startServer() {
     // 4. Cek apakah PIN cocok dengan akun MANAGER atau SUPER_ADMIN (mendukung SHA-256 maupun plaintext di offline seed)
     const matchedMgr = allUsers.find(
       (u: any) =>
+        !u.isSuspended &&
         (u.role === "MANAGER" || u.role === "SUPER_ADMIN") &&
         (u.pin === pinHash || u.pin === cleanPin)
     );
@@ -1915,6 +1932,8 @@ async function startServer() {
 
   app.post("/api/pos/verify-pin", pinVerifyLimiter, async (req, res) => {
     try {
+      const authUser = await requireAuth(req, res);
+      if (!authUser) return;
       const { pin, purpose = "SUPERVISOR", currentUserId } = req.body || {};
       const result = await verifyPosPin(pin, purpose === "UNLOCK" ? "UNLOCK" : "SUPERVISOR", currentUserId);
       if (!result.ok) {
@@ -2056,17 +2075,53 @@ async function startServer() {
           rawSettings?.geminiApiKey ||
           process.env.GEMINI_API_KEY ||
           "";
-        let rawDivObj: Record<string, any> = {};
-        try {
-          rawDivObj =
-            typeof rawSettings?.divisionKpiBonusTarget === "string"
-              ? JSON.parse(rawSettings.divisionKpiBonusTarget)
-              : typeof rawSettings?.divisionKpiBonusTarget === "object" && rawSettings?.divisionKpiBonusTarget
-                ? { ...rawSettings.divisionKpiBonusTarget }
-                : {};
-        } catch {
-          rawDivObj = {};
-        }
+        const parseJsonArr = (v: unknown) => {
+          if (Array.isArray(v)) return v;
+          if (typeof v === "string" && v.trim()) {
+            try {
+              const p = JSON.parse(v);
+              if (Array.isArray(p)) return p;
+            } catch {}
+          }
+          return [];
+        };
+        const rawDivObj = parseJsonObjectSafe(rawSettings?.divisionKpiBonusTarget);
+        const offAllowanceRules = Array.isArray(rawDivObj.__leaderAllowanceRules)
+          ? rawDivObj.__leaderAllowanceRules
+          : parseJsonArr(rawSettings?.leaderJobdeskAllowanceRules);
+        delete rawDivObj.__leaderAllowanceRules;
+        const offShiftDefs = Array.isArray(rawDivObj.__shiftDefinitions)
+          ? rawDivObj.__shiftDefinitions
+          : parseJsonArr(rawSettings?.shiftDefinitions);
+        delete rawDivObj.__shiftDefinitions;
+        const offIngCats = Array.isArray(rawDivObj.__ingredientCategories)
+          ? rawDivObj.__ingredientCategories
+          : Array.isArray(rawSettings?.ingredientCategories)
+            ? rawSettings.ingredientCategories
+            : undefined;
+        delete rawDivObj.__ingredientCategories;
+        const offIngCatDivisions =
+          rawDivObj.__ingredientCategoryDivisions &&
+          typeof rawDivObj.__ingredientCategoryDivisions === "object" &&
+          !Array.isArray(rawDivObj.__ingredientCategoryDivisions)
+            ? rawDivObj.__ingredientCategoryDivisions
+            : rawSettings?.ingredientCategoryDivisions;
+        delete rawDivObj.__ingredientCategoryDivisions;
+        const offMenuCategories =
+          rawDivObj.__menuCategories &&
+          typeof rawDivObj.__menuCategories === "object" &&
+          !Array.isArray(rawDivObj.__menuCategories)
+            ? rawDivObj.__menuCategories
+            : rawSettings?.menuCategories;
+        delete rawDivObj.__menuCategories;
+        delete rawDivObj.__dailySalesRecaps;
+        const offDefaultOverhead =
+          rawDivObj.__defaultOverheadPercent !== undefined
+            ? Number(rawDivObj.__defaultOverheadPercent)
+            : rawSettings?.defaultOverheadPercent !== undefined
+              ? Number(rawSettings.defaultOverheadPercent)
+              : undefined;
+        delete rawDivObj.__defaultOverheadPercent;
         const profitShareCfg = normalizeProfitSharePercentages(
           rawDivObj.__profitShareConfig || {
             ownerPercent: rawSettings?.profitShareOwnerPercent,
@@ -2075,13 +2130,6 @@ async function startServer() {
           }
         );
         delete rawDivObj.__profitShareConfig;
-        const offIngCatDivisions =
-          rawDivObj.__ingredientCategoryDivisions &&
-          typeof rawDivObj.__ingredientCategoryDivisions === "object" &&
-          !Array.isArray(rawDivObj.__ingredientCategoryDivisions)
-            ? rawDivObj.__ingredientCategoryDivisions
-            : rawSettings?.ingredientCategoryDivisions;
-        delete rawDivObj.__ingredientCategoryDivisions;
         const offPaymentAccountMapping = sanitizePaymentAccountMapping(
           rawDivObj.__paymentAccountMapping || rawSettings?.paymentAccountMapping
         );
@@ -2106,6 +2154,17 @@ async function startServer() {
           v: serverDataVersion,
           settings: {
             ...rawSettings,
+            divisionKpiBonusTarget: rawDivObj,
+            scheduleApprovals: parseJsonObjectSafe(rawSettings?.scheduleApprovals),
+            leaderBarTasks: parseJsonArr(rawSettings?.leaderBarTasks),
+            leaderKitchenTasks: parseJsonArr(rawSettings?.leaderKitchenTasks),
+            leaderBakerTasks: parseJsonArr(rawSettings?.leaderBakerTasks),
+            managerTasks: parseJsonArr(rawSettings?.managerTasks),
+            leaderJobdeskAllowanceRules: offAllowanceRules,
+            shiftDefinitions: offShiftDefs,
+            ...(offIngCats !== undefined ? { ingredientCategories: offIngCats } : {}),
+            ...(offMenuCategories !== undefined ? { menuCategories: offMenuCategories } : {}),
+            ...(offDefaultOverhead !== undefined ? { defaultOverheadPercent: offDefaultOverhead } : {}),
             hasGeminiApiKey: Boolean(effectiveApiKey),
             hasPosSupervisorPin: Boolean(rawSettings?.posSupervisorPin),
             geminiApiKey: isSuperAdminRole ? effectiveApiKey : "",
@@ -3138,6 +3197,26 @@ async function startServer() {
           protectedActiveSessions = sessRows.filter((s) => s.status === "ACTIVE");
         }
 
+        const hasValidCashAccounts =
+          Array.isArray(cash_accounts) && cash_accounts.length > 0;
+        const preDeleteCashTxs = hasValidCashAccounts
+          ? await tx
+              .select({ accountId: schema.cashTransactions.accountId })
+              .from(schema.cashTransactions)
+          : [];
+        const preDeleteRecaps = hasValidCashAccounts
+          ? await tx
+              .select({
+                cashAccountId: schema.dailySalesRecaps.cashAccountId,
+                bankAccountId: schema.dailySalesRecaps.bankAccountId,
+                qrisAccountId: schema.dailySalesRecaps.qrisAccountId,
+                edcAccountId: schema.dailySalesRecaps.edcAccountId,
+                transferAccountId: schema.dailySalesRecaps.transferAccountId,
+                onlineDeliveryAccountId: schema.dailySalesRecaps.onlineDeliveryAccountId,
+              })
+              .from(schema.dailySalesRecaps)
+          : [];
+
         // --- PHASE 1: DELETES (Child -> Parent) ---
         if (promotions !== undefined) {
           await tx.delete(schema.promotions);
@@ -3228,8 +3307,6 @@ async function startServer() {
         // Jangan pernah hapus seluruh kategori atau pos kas jika payload kosong ([]) atau null
         const hasValidExpenseCategories =
           Array.isArray(expense_categories) && expense_categories.length > 0;
-        const hasValidCashAccounts =
-          Array.isArray(cash_accounts) && cash_accounts.length > 0;
 
         let guardedExpenseCategories = hasValidExpenseCategories ? expense_categories : null;
         if (hasValidExpenseCategories) {
@@ -3250,25 +3327,15 @@ async function startServer() {
         let guardedCashAccounts = hasValidCashAccounts ? cash_accounts : null;
         if (hasValidCashAccounts) {
           const existingDbCashAccounts = await tx.select().from(schema.cashAccounts);
-          const existingDbCashTxs = await tx
-            .select({ accountId: schema.cashTransactions.accountId })
-            .from(schema.cashTransactions);
-          const existingDbRecaps = await tx
-            .select({ bankAccountId: schema.dailySalesRecaps.bankAccountId })
-            .from(schema.dailySalesRecaps);
-          const existingDivMap =
-            existingSettingsRow?.divisionKpiBonusTarget &&
-            typeof existingSettingsRow.divisionKpiBonusTarget === "object"
-              ? (existingSettingsRow.divisionKpiBonusTarget as Record<string, any>)
-              : {};
+          const existingDivMap = parseJsonObjectSafe(existingSettingsRow?.divisionKpiBonusTarget);
           const existingPaymentMapping = sanitizePaymentAccountMapping(
             existingDivMap.__paymentAccountMapping || settings?.paymentAccountMapping
           );
           guardedCashAccounts = protectCashAccountsOnSync(
             cash_accounts,
             existingDbCashAccounts,
-            existingDbCashTxs,
-            existingDbRecaps,
+            preDeleteCashTxs,
+            preDeleteRecaps,
             existingPaymentMapping
           );
           await tx.delete(schema.cashAccounts);
@@ -4331,7 +4398,9 @@ async function startServer() {
   // ─── AI ASSISTANT API ──────────────────────────────────────────────────────
   const GEMINI_CANDIDATE_MODELS = [
     process.env.GEMINI_MODEL,
+    "gemini-3.8-flash",
     "gemini-2.5-flash",
+    "gemini-flash-latest",
     "gemini-2.0-flash",
   ].filter(Boolean) as string[];
 
@@ -5056,13 +5125,12 @@ ${
   ): string => {
     offlineState.cash_accounts = offlineState.cash_accounts || [];
     const shift = shiftId ? (offlineState.shifts || []).find((s: any) => s.id === shiftId) : null;
-    const rawOffDiv =
-      offlineState?.settings?.divisionKpiBonusTarget &&
-      typeof offlineState.settings.divisionKpiBonusTarget === "object"
-        ? offlineState.settings.divisionKpiBonusTarget
-        : {};
+    const rawOffSt = Array.isArray(offlineState?.settings)
+      ? offlineState.settings[0]
+      : offlineState?.settings;
+    const rawOffDiv = parseJsonObjectSafe(rawOffSt?.divisionKpiBonusTarget);
     const offPaymentMapping = sanitizePaymentAccountMapping(
-      rawOffDiv.__paymentAccountMapping || offlineState?.settings?.paymentAccountMapping
+      rawOffDiv.__paymentAccountMapping || rawOffSt?.paymentAccountMapping
     );
     const resolved = resolvePaymentAccountId(
       paymentMethod,
@@ -5113,10 +5181,7 @@ ${
       shiftCashAccId = shRows[0]?.cashAccountId || null;
     }
     const stRows = await tx.select().from(schema.settings).limit(1);
-    const rawDbDiv =
-      stRows[0]?.divisionKpiBonusTarget && typeof stRows[0].divisionKpiBonusTarget === "object"
-        ? (stRows[0].divisionKpiBonusTarget as Record<string, any>)
-        : {};
+    const rawDbDiv = parseJsonObjectSafe(stRows[0]?.divisionKpiBonusTarget);
     const dbPaymentMapping = sanitizePaymentAccountMapping(rawDbDiv.__paymentAccountMapping);
     const resolved = resolvePaymentAccountId(
       paymentMethod,
@@ -6240,7 +6305,6 @@ ${
               isPrinted: true,
               createdAt: nowIso,
             };
-            await tx.insert(schema.orderItems).values(splitItemRecord);
             insertedSplitItems.push(splitItemRecord);
 
             if (pItem.quantity <= splitQty) {
@@ -6348,6 +6412,10 @@ ${
           updatedAt: nowIso,
           paidAt: nowIso,
         });
+
+        if (insertedSplitItems.length > 0) {
+          await tx.insert(schema.orderItems).values(insertedSplitItems);
+        }
 
         // Insert payment
         await tx.insert(schema.payments).values({
@@ -7778,6 +7846,8 @@ ${
   // 1. Get Active Kitchen & Bar Tickets
   app.get("/api/kds/tickets", async (req, res) => {
     try {
+      const authUser = await requireAuth(req, res);
+      if (!authUser) return;
       const station = (req.query.station as string) || "ALL";
 
       if (!isDbConnected && offlineState) {
@@ -7865,8 +7935,9 @@ ${
   // 2. Update Single Order Item Status (QUEUED -> PREPARING -> READY -> SERVED)
   app.post("/api/kds/items/:id/status", async (req, res) => {
     try {
-      const authUser = await resolveAuthUser(req);
-      if (authUser?.role === "OWNER" || authUser?.isSuspended) {
+      const authUser = await requireAuth(req, res);
+      if (!authUser) return;
+      if (authUser.role === "OWNER") {
         return res.status(403).json({ error: "Forbidden: Akun tidak diizinkan mengubah status KDS" });
       }
       const itemId = req.params.id;
@@ -7932,8 +8003,9 @@ ${
   // 3. Update Entire Order Kitchen Status
   app.post("/api/kds/orders/:id/status", async (req, res) => {
     try {
-      const authUser = await resolveAuthUser(req);
-      if (authUser?.role === "OWNER" || authUser?.isSuspended) {
+      const authUser = await requireAuth(req, res);
+      if (!authUser) return;
+      if (authUser.role === "OWNER") {
         return res.status(403).json({ error: "Forbidden: Akun tidak diizinkan mengubah status KDS" });
       }
       const orderId = req.params.id;
@@ -8004,10 +8076,10 @@ ${
       const isConnected = Boolean(apiKey && apiKey.trim().length > 5);
       res.json({
         isConnected,
-        model: isConnected ? "gemini-2.5-flash" : "heuristic-fallback",
+        model: isConnected ? GEMINI_MODEL : "heuristic-fallback",
         source: isConnected ? (process.env.GEMINI_API_KEY ? "Environment (.env)" : "Pengaturan Sistem") : "offline",
         message: isConnected
-          ? "Koneksi Google Gemini 2.5 Flash aktif dan siap memproses konsultasi, OCR nota & input cerdas."
+          ? `Koneksi Google Gemini (${GEMINI_MODEL}) aktif dan siap memproses konsultasi, OCR nota & input cerdas.`
           : "Kunci API Gemini belum terkonfigurasi. Berjalan dalam mode pintar lokal (offline fallback).",
       });
     } catch (err: any) {
@@ -8044,15 +8116,15 @@ ${
       }
 
       const ai = new GoogleGenAI({ apiKey: keyToTest.trim() });
-      const { response } = await generateContentWithFallback(ai, {
-        model: "gemini-2.5-flash",
+      const { response, model } = await generateContentWithFallback(ai, {
         contents: [{ text: "Tes koneksi. Jawab singkat: OK!" }],
       });
 
       return res.json({
         success: true,
+        model,
         reply: response.text?.trim() || "OK!",
-        message: "Koneksi ke Google Gemini AI berhasil!",
+        message: `Koneksi ke Google Gemini AI (${model}) berhasil!`,
       });
     } catch (err: any) {
       console.error("Gemini test connection failed:", err);
@@ -8803,9 +8875,18 @@ ${
           await tx.delete(schema.kpiBonusRules);
         }
         if (groups.customExpenseCategories) {
+          const coreCatIds = Array.from(CORE_EXPENSE_CATEGORY_IDS);
+          await tx
+            .update(schema.cashTransactions)
+            .set({ categoryId: null })
+            .where(notInArray(schema.cashTransactions.categoryId, coreCatIds));
+          await tx
+            .update(schema.budgets)
+            .set({ categoryId: null })
+            .where(notInArray(schema.budgets.categoryId, coreCatIds));
           await tx
             .delete(schema.expenseCategories)
-            .where(notInArray(schema.expenseCategories.id, Array.from(CORE_EXPENSE_CATEGORY_IDS)));
+            .where(notInArray(schema.expenseCategories.id, coreCatIds));
           await tx
             .insert(schema.expenseCategories)
             .values(defaultCategories.map(sanitizeExpenseCategory))

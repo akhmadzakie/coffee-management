@@ -213,6 +213,67 @@ export const CashFlow: React.FC<CashFlowProps> = ({ onNavigate }) => {
     confirmLabel?: string;
     onConfirm: () => void;
   } | null>(null);
+  const [isDistModalOpen, setIsDistModalOpen] = useState(false);
+  const [distKind, setDistKind] = useState<"PRIVE" | "INVESTOR">("PRIVE");
+  const [distAccountId, setDistAccountId] = useState("");
+  const [distDate, setDistDate] = useState(() => getLocalDateString());
+  const [distAmount, setDistAmount] = useState("");
+  const [distRecipient, setDistRecipient] = useState("");
+  const [distNotes, setDistNotes] = useState("");
+
+  const openDistributionModal = (defaultKind: "PRIVE" | "INVESTOR" = "PRIVE") => {
+    setDistKind(defaultKind);
+    const defaultBank =
+      cashAccounts.find((a) => a.type === "BANK") ||
+      cashAccounts.find((a) => a.type === "CASH") ||
+      cashAccounts[0];
+    setDistAccountId(defaultBank?.id || "");
+    setDistDate(getLocalDateString());
+    setDistAmount("");
+    setDistRecipient("");
+    setDistNotes("");
+    setIsDistModalOpen(true);
+  };
+
+  const handleSaveDistribution = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isReadOnly) return;
+    if (!distAccountId) {
+      toast.warning("Pilih rekening atau pos kas sumber dana.");
+      return;
+    }
+    const amt = Math.round(Number(distAmount) || 0);
+    if (amt <= 0) {
+      toast.warning("Nominal penarikan / bagi hasil harus lebih dari Rp 0.");
+      return;
+    }
+    const targetPeriod = getLocalPeriodFromTimestamp(distDate);
+    if (closedPeriods.some((p: any) => p.period === targetPeriod)) {
+      toast.error(`Periode ${targetPeriod} sudah ditutup dan terkunci dari pencatatan baru.`);
+      return;
+    }
+    const cleanRecipient = distRecipient.trim();
+    const cleanNotes = distNotes.trim();
+    const isInvestor = distKind === "INVESTOR";
+    const categoryLabel = isInvestor ? "Bagi Hasil Investor" : "Prive Owner";
+    const suffixParts = [cleanRecipient, cleanNotes].filter(Boolean).join(" — ");
+    const description = suffixParts ? `${categoryLabel}: ${suffixParts}` : `${categoryLabel} (${distDate})`;
+    const referenceId = `${isInvestor ? "INVESTOR-SHARE" : "PRIVE-OWNER"}:${Date.now()}`;
+
+    addCashTransaction({
+      accountId: distAccountId,
+      type: "CASH_OUT",
+      amount: amt,
+      date: new Date(`${distDate}T12:00:00+08:00`).toISOString(),
+      description,
+      category: categoryLabel,
+      categoryId: null,
+      vendorName: cleanRecipient || (isInvestor ? "Investor" : "Owner"),
+      referenceId,
+    });
+    toast.success(`${categoryLabel} sebesar ${formatCurrency(amt)} berhasil dicatat (non-OPEX P&L).`);
+    setIsDistModalOpen(false);
+  };
 
   // Form fields for Add/Edit Transaction
   const [formAccountId, setFormAccountId] = useState<string>("");
@@ -1741,6 +1802,18 @@ export const CashFlow: React.FC<CashFlowProps> = ({ onNavigate }) => {
               >
                 <ArrowLeftRight className="w-4 h-4 text-brand-600 dark:text-brand-300 shrink-0" />
                 <span>Transfer Kas</span>
+              </button>
+            )}
+
+            {!isReadOnly && (
+              <button
+                type="button"
+                onClick={() => openDistributionModal("INVESTOR")}
+                className="flex items-center gap-1.5 px-3.5 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 active:scale-[0.98] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-2xl text-xs font-bold shadow-2xs transition-all cursor-pointer whitespace-nowrap"
+                title="Catat Penarikan Prive Owner atau Pembayaran Bagi Hasil Investor (non-OPEX P&L)"
+              >
+                <Wallet className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" />
+                <span>Prive / Bagi Hasil</span>
               </button>
             )}
 
@@ -4408,6 +4481,167 @@ export const CashFlow: React.FC<CashFlowProps> = ({ onNavigate }) => {
         }}
         onCancel={() => setConfirmAction(null)}
       />
+
+      {typeof document !== "undefined" &&
+        createPortal(
+          <AnimatePresence>
+            {isDistModalOpen && (
+              <motion.div
+                key="dist-modal-backdrop"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18, ease: "easeOut" }}
+                onClick={() => setIsDistModalOpen(false)}
+                className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-md flex items-center justify-center p-4"
+              >
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.96, y: 12 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.96, y: 12 }}
+                  transition={{ type: "spring", damping: 28, stiffness: 360 }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+                >
+                  <div className="p-5 sm:p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/70 dark:bg-slate-800/70">
+                    <div>
+                      <h3 className="text-base font-black text-slate-900 dark:text-slate-100">
+                        Catat Prive Owner / Bagi Hasil Investor
+                      </h3>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Memotong saldo kas/bank &amp; menghitung Sisa Hak tanpa mengurangi Laba Bersih P&amp;L.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsDistModalOpen(false)}
+                      className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleSaveDistribution} className="p-5 sm:p-6 space-y-4">
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                        Jenis Distribusi Laba
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setDistKind("PRIVE")}
+                          className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                            distKind === "PRIVE"
+                              ? "bg-brand-600 text-white border-brand-600 shadow-xs"
+                              : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700"
+                          }`}
+                        >
+                          Prive Owner
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDistKind("INVESTOR")}
+                          className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                            distKind === "INVESTOR"
+                              ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                              : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700"
+                          }`}
+                        >
+                          Bagi Hasil Investor
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                          Tanggal
+                        </label>
+                        <CustomDatePicker
+                          value={distDate}
+                          onChange={(val) => setDistDate(val)}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                          Nominal (Rp)
+                        </label>
+                        <CurrencyInput
+                          value={distAmount}
+                          onChange={setDistAmount}
+                          placeholder="0"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                        Rekening / Pos Kas Sumber
+                      </label>
+                      <CustomSelect
+                        value={distAccountId}
+                        onChange={setDistAccountId}
+                        options={cashAccounts.map((a) => ({
+                          value: a.id,
+                          label: `${a.name} (${a.type})`,
+                        }))}
+                        placeholder="Pilih rekening sumber"
+                        buttonClassName="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold bg-white dark:bg-slate-800"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                        Nama Penerima (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        value={distRecipient}
+                        onChange={(e) => setDistRecipient(e.target.value)}
+                        placeholder={distKind === "INVESTOR" ? "Mis. Pak Hendra (Investor)" : "Mis. Owner Utama"}
+                        className="w-full px-3 py-2.5 border border-slate-200 dark:border-slate-700 rounded-xl text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500/30"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                        Catatan Periode (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        value={distNotes}
+                        onChange={(e) => setDistNotes(e.target.value)}
+                        placeholder="Mis. Bagi hasil laba periode berjalan"
+                        className="w-full px-3 py-2.5 border border-slate-200 dark:border-slate-700 rounded-xl text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500/30"
+                      />
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-brand-50/70 dark:bg-brand-500/15 border border-brand-200/70 dark:border-brand-500/30 text-[11px] text-brand-900 dark:text-brand-200">
+                      Transaksi ini otomatis tercatat sebagai <strong>Non-OPEX</strong> sehingga saldo kas &amp; mutasi bank akurat tanpa menggerus Laba Bersih usaha.
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setIsDistModalOpen(false)}
+                        className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="submit"
+                        className="px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-xs cursor-pointer"
+                      >
+                        Simpan Distribusi Laba
+                      </button>
+                    </div>
+                  </form>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body
+        )}
     </>
   );
 };

@@ -34,6 +34,7 @@ import {
 } from "./productSalesAnalytics";
 import { buildStyledWorkbook } from "./excelTemplate";
 import { formatStockMovementTypeLabel } from "./export";
+import { formatSheetJsDateYmd } from "./genericImport";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -482,7 +483,7 @@ export const parseFinanceImportFile = (
           };
 
           if (rawDateCell instanceof Date && !Number.isNaN(rawDateCell.getTime())) {
-            const ymd = getLocalDateString(rawDateCell);
+            const ymd = formatSheetJsDateYmd(rawDateCell);
             dateISO = new Date(`${ymd}T12:00:00+08:00`).toISOString();
           } else if (
             typeof rawDateCell === "number" &&
