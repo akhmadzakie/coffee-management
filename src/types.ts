@@ -418,6 +418,7 @@ export interface Settings {
   profitShareOwnerPercent?: number;
   profitShareReservePercent?: number;
   profitShareInvestorPercent?: number;
+  ownerInitialCapital?: number;
   autoSeedDisabled?: boolean;
   lastCleanedAt?: string | null;
 }

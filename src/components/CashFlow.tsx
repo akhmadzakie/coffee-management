@@ -214,15 +214,19 @@ export const CashFlow: React.FC<CashFlowProps> = ({ onNavigate }) => {
     onConfirm: () => void;
   } | null>(null);
   const [isDistModalOpen, setIsDistModalOpen] = useState(false);
-  const [distKind, setDistKind] = useState<"PRIVE" | "INVESTOR">("PRIVE");
+  const [distKind, setDistKind] = useState<"PRIVE" | "CAPITAL_IN" | "INVESTOR">("PRIVE");
   const [distAccountId, setDistAccountId] = useState("");
   const [distDate, setDistDate] = useState(() => getLocalDateString());
   const [distAmount, setDistAmount] = useState("");
   const [distRecipient, setDistRecipient] = useState("");
   const [distNotes, setDistNotes] = useState("");
 
-  const openDistributionModal = (defaultKind: "PRIVE" | "INVESTOR" = "PRIVE") => {
-    setDistKind(defaultKind);
+  const hasInvestorShare = (Number(settings?.profitShareInvestorPercent) || 0) > 0;
+
+  const openDistributionModal = (defaultKind: "PRIVE" | "CAPITAL_IN" | "INVESTOR" = "PRIVE") => {
+    const resolvedKind =
+      defaultKind === "INVESTOR" && !hasInvestorShare ? "PRIVE" : defaultKind;
+    setDistKind(resolvedKind);
     const defaultBank =
       cashAccounts.find((a) => a.type === "BANK") ||
       cashAccounts.find((a) => a.type === "CASH") ||
@@ -239,12 +243,16 @@ export const CashFlow: React.FC<CashFlowProps> = ({ onNavigate }) => {
     e.preventDefault();
     if (isReadOnly) return;
     if (!distAccountId) {
-      toast.warning("Pilih rekening atau pos kas sumber dana.");
+      toast.warning(
+        distKind === "CAPITAL_IN"
+          ? "Pilih rekening atau pos kas tujuan setoran modal."
+          : "Pilih rekening atau pos kas sumber dana."
+      );
       return;
     }
     const amt = Math.round(Number(distAmount) || 0);
     if (amt <= 0) {
-      toast.warning("Nominal penarikan / bagi hasil harus lebih dari Rp 0.");
+      toast.warning("Nominal transaksi harus lebih dari Rp 0.");
       return;
     }
     const targetPeriod = getLocalPeriodFromTimestamp(distDate);
@@ -254,9 +262,36 @@ export const CashFlow: React.FC<CashFlowProps> = ({ onNavigate }) => {
     }
     const cleanRecipient = distRecipient.trim();
     const cleanNotes = distNotes.trim();
+    const suffixParts = [cleanRecipient, cleanNotes].filter(Boolean).join(" — ");
+    const isoDate = new Date(`${distDate}T12:00:00+08:00`).toISOString();
+
+    if (distKind === "CAPITAL_IN") {
+      const categoryLabel = "Setoran Modal Owner";
+      const description = suffixParts
+        ? `${categoryLabel}: ${suffixParts}`
+        : `${categoryLabel} (${distDate})`;
+      const referenceId = `MODAL-OWNER:${Date.now()}`;
+
+      addCashTransaction({
+        accountId: distAccountId,
+        type: "CASH_IN",
+        amount: amt,
+        date: isoDate,
+        description,
+        category: categoryLabel,
+        categoryId: null,
+        vendorName: cleanRecipient || "Owner",
+        referenceId,
+      });
+      toast.success(
+        `Setoran Modal Owner sebesar ${formatCurrency(amt)} berhasil dicatat (non-Omzet P&L).`
+      );
+      setIsDistModalOpen(false);
+      return;
+    }
+
     const isInvestor = distKind === "INVESTOR";
     const categoryLabel = isInvestor ? "Bagi Hasil Investor" : "Prive Owner";
-    const suffixParts = [cleanRecipient, cleanNotes].filter(Boolean).join(" — ");
     const description = suffixParts ? `${categoryLabel}: ${suffixParts}` : `${categoryLabel} (${distDate})`;
     const referenceId = `${isInvestor ? "INVESTOR-SHARE" : "PRIVE-OWNER"}:${Date.now()}`;
 
@@ -264,7 +299,7 @@ export const CashFlow: React.FC<CashFlowProps> = ({ onNavigate }) => {
       accountId: distAccountId,
       type: "CASH_OUT",
       amount: amt,
-      date: new Date(`${distDate}T12:00:00+08:00`).toISOString(),
+      date: isoDate,
       description,
       category: categoryLabel,
       categoryId: null,
@@ -1808,12 +1843,16 @@ export const CashFlow: React.FC<CashFlowProps> = ({ onNavigate }) => {
             {!isReadOnly && (
               <button
                 type="button"
-                onClick={() => openDistributionModal("INVESTOR")}
+                onClick={() => openDistributionModal("PRIVE")}
                 className="flex items-center gap-1.5 px-3.5 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 active:scale-[0.98] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-2xl text-xs font-bold shadow-2xs transition-all cursor-pointer whitespace-nowrap"
-                title="Catat Penarikan Prive Owner atau Pembayaran Bagi Hasil Investor (non-OPEX P&L)"
+                title={
+                  hasInvestorShare
+                    ? "Catat Prive Owner, Setoran Modal Owner, atau Bagi Hasil Investor (non-OPEX/non-Omzet)"
+                    : "Catat Prive Owner atau Setoran Modal Owner (non-OPEX/non-Omzet)"
+                }
               >
                 <Wallet className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" />
-                <span>Prive / Bagi Hasil</span>
+                <span>{hasInvestorShare ? "Prive & Bagi Hasil" : "Prive & Modal"}</span>
               </button>
             )}
 
@@ -4506,10 +4545,14 @@ export const CashFlow: React.FC<CashFlowProps> = ({ onNavigate }) => {
                   <div className="p-5 sm:p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/70 dark:bg-slate-800/70">
                     <div>
                       <h3 className="text-base font-black text-slate-900 dark:text-slate-100">
-                        Catat Prive Owner / Bagi Hasil Investor
+                        {hasInvestorShare
+                          ? "Prive, Setor Modal & Bagi Hasil"
+                          : "Prive & Setoran Modal Owner"}
                       </h3>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        Memotong saldo kas/bank &amp; menghitung Sisa Hak tanpa mengurangi Laba Bersih P&amp;L.
+                        {distKind === "CAPITAL_IN"
+                          ? "Menambah saldo kas/bank & Modal Disetor Owner tanpa menggelembungkan Omzet P&L."
+                          : "Memotong saldo kas/bank & menghitung Sisa Hak tanpa mengurangi Laba Bersih P&L."}
                       </p>
                     </div>
                     <button
@@ -4524,9 +4567,9 @@ export const CashFlow: React.FC<CashFlowProps> = ({ onNavigate }) => {
                   <form onSubmit={handleSaveDistribution} className="p-5 sm:p-6 space-y-4">
                     <div>
                       <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
-                        Jenis Distribusi Laba
+                        Jenis Transaksi Modal / Laba
                       </label>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className={`grid gap-2 ${hasInvestorShare ? "grid-cols-3" : "grid-cols-2"}`}>
                         <button
                           type="button"
                           onClick={() => setDistKind("PRIVE")}
@@ -4540,15 +4583,28 @@ export const CashFlow: React.FC<CashFlowProps> = ({ onNavigate }) => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setDistKind("INVESTOR")}
+                          onClick={() => setDistKind("CAPITAL_IN")}
                           className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                            distKind === "INVESTOR"
+                            distKind === "CAPITAL_IN"
                               ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
                               : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700"
                           }`}
                         >
-                          Bagi Hasil Investor
+                          Setoran Modal
                         </button>
+                        {hasInvestorShare && (
+                          <button
+                            type="button"
+                            onClick={() => setDistKind("INVESTOR")}
+                            className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                              distKind === "INVESTOR"
+                                ? "bg-sky-600 text-white border-sky-600 shadow-xs"
+                                : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700"
+                            }`}
+                          >
+                            Bagi Hasil Investor
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -4566,17 +4622,25 @@ export const CashFlow: React.FC<CashFlowProps> = ({ onNavigate }) => {
                         <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
                           Nominal (Rp)
                         </label>
-                        <CurrencyInput
-                          value={distAmount}
-                          onChange={setDistAmount}
-                          placeholder="0"
-                        />
+                        <div className="relative">
+                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xs">
+                            Rp
+                          </span>
+                          <CurrencyInput
+                            value={distAmount}
+                            onValueChange={(raw) => setDistAmount(raw)}
+                            placeholder="0"
+                            className="w-full pl-9 pr-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500/30"
+                          />
+                        </div>
                       </div>
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                        Rekening / Pos Kas Sumber
+                        {distKind === "CAPITAL_IN"
+                          ? "Rekening / Pos Kas Tujuan (Masuk)"
+                          : "Rekening / Pos Kas Sumber (Keluar)"}
                       </label>
                       <CustomSelect
                         value={distAccountId}
@@ -4585,39 +4649,74 @@ export const CashFlow: React.FC<CashFlowProps> = ({ onNavigate }) => {
                           value: a.id,
                           label: `${a.name} (${a.type})`,
                         }))}
-                        placeholder="Pilih rekening sumber"
+                        placeholder={
+                          distKind === "CAPITAL_IN"
+                            ? "Pilih rekening tujuan"
+                            : "Pilih rekening sumber"
+                        }
                         buttonClassName="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold bg-white dark:bg-slate-800"
                       />
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                        Nama Penerima (Opsional)
+                        {distKind === "CAPITAL_IN"
+                          ? "Nama Penyetor (Opsional)"
+                          : "Nama Penerima (Opsional)"}
                       </label>
                       <input
                         type="text"
                         value={distRecipient}
                         onChange={(e) => setDistRecipient(e.target.value)}
-                        placeholder={distKind === "INVESTOR" ? "Mis. Pak Hendra (Investor)" : "Mis. Owner Utama"}
+                        placeholder={
+                          distKind === "CAPITAL_IN"
+                            ? "Mis. Owner Utama"
+                            : distKind === "INVESTOR"
+                              ? "Mis. Pak Hendra (Investor)"
+                              : "Mis. Owner Utama"
+                        }
                         className="w-full px-3 py-2.5 border border-slate-200 dark:border-slate-700 rounded-xl text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500/30"
                       />
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                        Catatan Periode (Opsional)
+                        Catatan / Keperluan (Opsional)
                       </label>
                       <input
                         type="text"
                         value={distNotes}
                         onChange={(e) => setDistNotes(e.target.value)}
-                        placeholder="Mis. Bagi hasil laba periode berjalan"
+                        placeholder={
+                          distKind === "CAPITAL_IN"
+                            ? "Mis. Tambahan modal beli mesin kopi / stok awal"
+                            : "Mis. Penarikan profit owner periode berjalan"
+                        }
                         className="w-full px-3 py-2.5 border border-slate-200 dark:border-slate-700 rounded-xl text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500/30"
                       />
                     </div>
 
-                    <div className="p-3 rounded-xl bg-brand-50/70 dark:bg-brand-500/15 border border-brand-200/70 dark:border-brand-500/30 text-[11px] text-brand-900 dark:text-brand-200">
-                      Transaksi ini otomatis tercatat sebagai <strong>Non-OPEX</strong> sehingga saldo kas &amp; mutasi bank akurat tanpa menggerus Laba Bersih usaha.
+                    <div
+                      className={`p-3 rounded-xl border text-[11px] ${
+                        distKind === "CAPITAL_IN"
+                          ? "bg-emerald-50/70 dark:bg-emerald-500/15 border-emerald-200/70 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-200"
+                          : "bg-brand-50/70 dark:bg-brand-500/15 border-brand-200/70 dark:border-brand-500/30 text-brand-900 dark:text-brand-200"
+                      }`}
+                    >
+                      {distKind === "CAPITAL_IN" ? (
+                        <>
+                          Transaksi ini otomatis tercatat sebagai{" "}
+                          <strong>Pemasukan Non-Omzet (Modal)</strong> sehingga saldo kas bertambah
+                          dan masuk ke hitungan <strong>Total Modal Disetor (ROI)</strong> tanpa
+                          mengubah Omzet Penjualan.
+                        </>
+                      ) : (
+                        <>
+                          Transaksi ini otomatis tercatat sebagai <strong>Non-OPEX</strong> sehingga
+                          saldo kas &amp; mutasi bank akurat tanpa menggerus Laba Bersih usaha,
+                          serta otomatis mengurangi sisa balik modal Owner.
+                        </>
+                      )}
                     </div>
 
                     <div className="flex justify-end gap-2 pt-2">
@@ -4632,7 +4731,11 @@ export const CashFlow: React.FC<CashFlowProps> = ({ onNavigate }) => {
                         type="submit"
                         className="px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-xs cursor-pointer"
                       >
-                        Simpan Distribusi Laba
+                        {distKind === "CAPITAL_IN"
+                          ? "Simpan Setoran Modal"
+                          : distKind === "INVESTOR"
+                            ? "Simpan Bagi Hasil Investor"
+                            : "Simpan Prive Owner"}
                       </button>
                     </div>
                   </form>

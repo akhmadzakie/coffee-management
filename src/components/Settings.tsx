@@ -28,6 +28,7 @@ import {
 import { ConnectedDevices } from "./ConnectedDevices";
 import { DataCleaningPanel } from "./DataCleaningPanel";
 import { CustomSelect } from "./common/CustomSelect";
+import { CurrencyInput } from "./common/CurrencyInput";
 import { PaymentAccountMappingForm } from "./common/PaymentAccountMappingForm";
 import { DEFAULT_BRAND_LOGO_SETTING, isCustomBrandLogo, resolveBrandLogo } from "../utils/brandLogo";
 import type { PaymentAccountMapping } from "../types";
@@ -62,6 +63,7 @@ export const SettingsComponent = () => {
   const [profitShareOwnerPercent, setProfitShareOwnerPercent] = useState<number>(settings.profitShareOwnerPercent ?? 70);
   const [profitShareReservePercent, setProfitShareReservePercent] = useState<number>(settings.profitShareReservePercent ?? 30);
   const [profitShareInvestorPercent, setProfitShareInvestorPercent] = useState<number>(settings.profitShareInvestorPercent ?? 0);
+  const [ownerInitialCapital, setOwnerInitialCapital] = useState<string>(String(settings.ownerInitialCapital ?? 0));
   const [paymentAccountMapping, setPaymentAccountMapping] = useState<PaymentAccountMapping>(
     settings.paymentAccountMapping || {}
   );
@@ -89,6 +91,7 @@ export const SettingsComponent = () => {
     setProfitShareOwnerPercent(settings.profitShareOwnerPercent ?? 70);
     setProfitShareReservePercent(settings.profitShareReservePercent ?? 30);
     setProfitShareInvestorPercent(settings.profitShareInvestorPercent ?? 0);
+    setOwnerInitialCapital(String(settings.ownerInitialCapital ?? 0));
     setPaymentAccountMapping(settings.paymentAccountMapping || {});
   }, [settings, hasEdited]);
 
@@ -138,6 +141,9 @@ export const SettingsComponent = () => {
       profitShareOwnerPercent: canEditProfitShare ? ownerPct : (settings.profitShareOwnerPercent ?? 70),
       profitShareReservePercent: canEditProfitShare ? reservePct : (settings.profitShareReservePercent ?? 30),
       profitShareInvestorPercent: canEditProfitShare ? investorPct : (settings.profitShareInvestorPercent ?? 0),
+      ownerInitialCapital: canEditProfitShare
+        ? Math.max(0, Math.round(Number(ownerInitialCapital) || 0))
+        : (settings.ownerInitialCapital ?? 0),
       paymentAccountMapping,
     });
     setHasEdited(false);
@@ -795,6 +801,30 @@ export const SettingsComponent = () => {
                     className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 rounded-xl text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 outline-none disabled:opacity-60 disabled:cursor-not-allowed"
                   />
                 </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                  Modal Awal Investasi Owner (Acuan ROI / Balik Modal)
+                </label>
+                <div className="relative max-w-xs">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xs">
+                    Rp
+                  </span>
+                  <CurrencyInput
+                    disabled={!(isSuperAdmin || isManager)}
+                    value={ownerInitialCapital}
+                    onValueChange={(raw) => {
+                      setHasEdited(true);
+                      setOwnerInitialCapital(raw);
+                    }}
+                    placeholder="0"
+                    className="w-full pl-9 pr-3 py-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 rounded-xl text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 outline-none disabled:opacity-60 disabled:cursor-not-allowed"
+                  />
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Digabungkan otomatis dengan transaksi <strong>Setoran Modal Owner</strong> di Buku Kas untuk menghitung progres balik modal di Dashboard Owner.
+                </p>
               </div>
             </div>
 

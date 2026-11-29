@@ -1387,6 +1387,24 @@ async function startServer() {
           : normalizeProfitSharePercentages(divTarget.__profitShareConfig);
     }
 
+    const existingDivObj = existingRow ? parseJsonObjectSafe(existingRow.divisionKpiBonusTarget) : {};
+    if (
+      st?.ownerInitialCapital !== undefined ||
+      divTarget.__ownerInitialCapital !== undefined ||
+      existingDivObj.__ownerInitialCapital !== undefined
+    ) {
+      const resolvedInitialCapital =
+        st?.ownerInitialCapital !== undefined
+          ? Math.max(0, Math.round(Number(st.ownerInitialCapital) || 0))
+          : Math.max(
+              0,
+              Math.round(
+                Number(divTarget.__ownerInitialCapital ?? existingDivObj.__ownerInitialCapital ?? 0) || 0
+              )
+            );
+      divTarget.__ownerInitialCapital = resolvedInitialCapital;
+    }
+
     const existingCleaningMeta = extractCleaningMetaFromSettings(existingRow);
     const resolvedAutoSeedDisabled =
       st?.autoSeedDisabled !== undefined
@@ -2130,6 +2148,11 @@ async function startServer() {
           }
         );
         delete rawDivObj.__profitShareConfig;
+        const offOwnerInitialCapital = Math.max(
+          0,
+          Math.round(Number(rawDivObj.__ownerInitialCapital ?? rawSettings?.ownerInitialCapital ?? 0) || 0)
+        );
+        delete rawDivObj.__ownerInitialCapital;
         const offPaymentAccountMapping = sanitizePaymentAccountMapping(
           rawDivObj.__paymentAccountMapping || rawSettings?.paymentAccountMapping
         );
@@ -2177,6 +2200,7 @@ async function startServer() {
             profitShareOwnerPercent: profitShareCfg.ownerPercent,
             profitShareReservePercent: profitShareCfg.reservePercent,
             profitShareInvestorPercent: profitShareCfg.investorPercent,
+            ownerInitialCapital: offOwnerInitialCapital,
             autoSeedDisabled: offlineCleaningMeta.autoSeedDisabled,
             lastCleanedAt: offlineCleaningMeta.lastCleanedAt,
           },
@@ -2538,6 +2562,11 @@ async function startServer() {
         }
       );
       delete rawDivTarget.__profitShareConfig;
+      const ownerInitialCapital = Math.max(
+        0,
+        Math.round(Number(rawDivTarget.__ownerInitialCapital ?? rawSettings.ownerInitialCapital ?? 0) || 0)
+      );
+      delete rawDivTarget.__ownerInitialCapital;
 
       const cleaningMeta = extractCleaningMetaFromSettings({
         divisionKpiBonusTarget: rawDivTarget,
@@ -2570,6 +2599,7 @@ async function startServer() {
         profitShareOwnerPercent: profitShareCfg.ownerPercent,
         profitShareReservePercent: profitShareCfg.reservePercent,
         profitShareInvestorPercent: profitShareCfg.investorPercent,
+        ownerInitialCapital,
         autoSeedDisabled: cleaningMeta.autoSeedDisabled,
         lastCleanedAt: cleaningMeta.lastCleanedAt,
         monthlyRevenueTarget: Number(rawSettings.monthlyRevenueTarget ?? 150000000),

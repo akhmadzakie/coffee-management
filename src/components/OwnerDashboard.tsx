@@ -11,11 +11,13 @@ import {
 import {
   computeCashLiquidityBreakdown,
   computeOwnerProfitAllocation,
+  computeOwnerRoiPayback,
   computePeriodFinancialSummary,
   getPreviousPeriodString,
   getSaleTransactionAmount,
   isNonOperationalCashTransaction,
 } from "../utils/financeMetrics";
+import { CurrencyInput } from "./common/CurrencyInput";
 import { CustomMonthPicker } from "./common/CustomMonthPicker";
 import { CustomDatePicker } from "./common/CustomDatePicker";
 import {
@@ -126,6 +128,10 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   const canSetTarget = userRole === "MANAGER" || userRole === "SUPER_ADMIN";
   const [isEditingTarget, setIsEditingTarget] = useState(false);
   const [targetInput, setTargetInput] = useState<string>(monthlyTarget.toString());
+  const [isEditingInitialCapital, setIsEditingInitialCapital] = useState(false);
+  const [initialCapitalInput, setInitialCapitalInput] = useState<string>(
+    String(Math.max(0, Math.round(Number(settings.ownerInitialCapital) || 0)))
+  );
 
   // Data Pengawasan Loss Prevention & Fraud
   const [approvalHistory, setApprovalHistory] = useState<ManagerApprovalRequest[]>([]);
@@ -213,6 +219,24 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     setTargetInput(val.toString());
     setIsEditingTarget(false);
     toast.success(`Target omzet bulanan berhasil disimpan: ${formatCurrency(val)}`);
+  };
+
+  useEffect(() => {
+    setInitialCapitalInput(
+      String(Math.max(0, Math.round(Number(settings.ownerInitialCapital) || 0)))
+    );
+  }, [settings.ownerInitialCapital]);
+
+  const handleSaveInitialCapital = () => {
+    if (!canSetTarget) return;
+    const parsed = Math.max(0, Math.round(Number(initialCapitalInput) || 0));
+    updateSettings({
+      ...settings,
+      ownerInitialCapital: parsed,
+    });
+    setInitialCapitalInput(String(parsed));
+    setIsEditingInitialCapital(false);
+    toast.success(`Modal awal investasi owner disimpan: ${formatCurrency(parsed)}`);
   };
 
   const todayStr = getLocalDateString();
@@ -449,6 +473,16 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
       settings.profitShareReservePercent,
       settings.profitShareInvestorPercent,
     ]
+  );
+
+  // 2c. Progres Balik Modal (ROI) Kumulatif Sepanjang Waktu
+  const roiPayback = useMemo(
+    () =>
+      computeOwnerRoiPayback({
+        initialCapital: settings.ownerInitialCapital,
+        cashTransactions,
+      }),
+    [settings.ownerInitialCapital, cashTransactions]
   );
 
   // 3. Average Ticket Value (ATV / Basket Size) & Transaction Count
@@ -1490,6 +1524,203 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
               {profitAllocation.investorSharePercent > 0 || profitAllocation.investorPaidTotal > 0
                 ? `Porsi: ${formatCurrency(profitAllocation.investorShareAmount)} − Dibayar: ${formatCurrency(profitAllocation.investorPaidTotal)} • CapEx: ${formatCurrency(profitAllocation.capexExpense)}`
                 : `CapEx periode: ${formatCurrency(profitAllocation.capexExpense)}`}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* ─── Progres Balik Modal & ROI Owner (Akumulasi) ──────────────── */}
+      <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 border border-slate-200/80 dark:border-slate-800 shadow-coffee-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-brand-600 dark:text-brand-300" />
+              <span>Progres Balik Modal &amp; ROI Owner (Akumulasi)</span>
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Perbandingan kumulatif Modal Awal + Setoran Modal terhadap total Prive yang sudah ditarik kembali.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {roiPayback.totalCapitalInvested > 0 && (
+              <span
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold border tabular-nums ${
+                  roiPayback.isBreakEven
+                    ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-500/30"
+                    : "bg-brand-50 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300 border-brand-200/80 dark:border-brand-500/30"
+                }`}
+              >
+                {roiPayback.isBreakEven ? (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Target className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {roiPayback.isBreakEven
+                    ? `Sudah Balik Modal (${roiPayback.roiPercent.toFixed(1)}%)`
+                    : `ROI ${roiPayback.roiPercent.toFixed(1)}%`}
+                </span>
+              </span>
+            )}
+            {canSetTarget && (
+              <button
+                type="button"
+                onClick={() => {
+                  setInitialCapitalInput(String(roiPayback.initialCapital));
+                  setIsEditingInitialCapital((prev) => !prev);
+                }}
+                className="px-3 py-1.5 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+              >
+                {isEditingInitialCapital ? "Tutup Edit Modal" : "Atur Modal Awal"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate("cashflow")}
+              className="text-xs font-bold text-brand-600 dark:text-brand-300 hover:text-brand-700 dark:hover:text-brand-200 flex items-center gap-1 cursor-pointer bg-brand-50/70 dark:bg-brand-500/15 hover:bg-brand-50 dark:hover:bg-brand-500/25 px-3 py-1.5 rounded-xl border border-brand-200/60 dark:border-brand-500/30 transition-all"
+            >
+              <span>Catat Setor / Prive</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <AnimatePresence>
+          {isEditingInitialCapital && canSetTarget && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.18, ease: "easeOut" }}
+              className="overflow-hidden"
+            >
+              <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center gap-3">
+                <div className="flex-1">
+                  <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    Nominal Modal Awal Investasi Owner
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Setoran awal pembukaan kedai di luar transaksi kas harian.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="relative w-44">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xs">
+                      Rp
+                    </span>
+                    <CurrencyInput
+                      value={initialCapitalInput}
+                      onValueChange={(raw) => setInitialCapitalInput(raw)}
+                      placeholder="0"
+                      className="w-full pl-9 pr-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500/30"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSaveInitialCapital}
+                    className="px-3.5 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-xs cursor-pointer"
+                  >
+                    Simpan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingInitialCapital(false)}
+                    className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {roiPayback.totalCapitalInvested > 0 ? (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] font-bold tabular-nums">
+              <span className="text-slate-600 dark:text-slate-300">
+                Pengembalian Modal: {roiPayback.roiPercent.toFixed(1)}%
+              </span>
+              <span className="text-slate-500 dark:text-slate-400">
+                {formatCurrency(roiPayback.totalCapitalReturned)} / {formatCurrency(roiPayback.totalCapitalInvested)}
+              </span>
+            </div>
+            <div className="w-full h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden border border-slate-200/70 dark:border-slate-700">
+              <motion.div
+                initial={{ width: 0 }}
+                animate={{ width: `${roiPayback.progressBarPercent}%` }}
+                transition={{ duration: 0.45, ease: "easeOut" }}
+                className={`h-full rounded-full ${
+                  roiPayback.isBreakEven ? "bg-emerald-500" : "bg-brand-600"
+                }`}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300">
+            Modal investasi awal belum diatur. Isi <strong>Modal Awal Investasi Owner</strong> lewat{" "}
+            {canSetTarget ? "tombol Atur Modal Awal" : "menu Pengaturan"} atau catat{" "}
+            <strong>Setoran Modal Owner</strong> di Buku Kas untuk memantau progres balik modal otomatis.
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <div className="p-4 rounded-2xl bg-gradient-to-br from-brand-50/70 via-white to-white dark:from-brand-500/15 dark:via-slate-900 dark:to-slate-900 border border-brand-200/70 dark:border-brand-500/30 space-y-1">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Total Modal Disetor
+            </span>
+            <p className="text-xl font-black font-mono tabular-nums text-brand-700 dark:text-brand-300">
+              {formatCurrency(roiPayback.totalCapitalInvested)}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              Awal: {formatCurrency(roiPayback.initialCapital)} + Setoran Kas: {formatCurrency(roiPayback.additionalCapitalTotal)} ({roiPayback.capitalInjectionCount}×)
+            </p>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-50/70 via-white to-white dark:from-emerald-500/15 dark:via-slate-900 dark:to-slate-900 border border-emerald-200/70 dark:border-emerald-500/30 space-y-1">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Total Kembali (Akumulasi Prive)
+            </span>
+            <p className="text-xl font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
+              {formatCurrency(roiPayback.totalCapitalReturned)}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              Prive: {formatCurrency(roiPayback.totalPriveReturned)} ({roiPayback.priveCount}×)
+              {roiPayback.totalInvestorReturned > 0
+                ? ` • Investor: ${formatCurrency(roiPayback.totalInvestorReturned)}`
+                : ""}
+            </p>
+          </div>
+
+          <div
+            className={`p-4 rounded-2xl border space-y-1 ${
+              roiPayback.isBreakEven
+                ? "bg-gradient-to-br from-emerald-50/70 via-white to-white dark:from-emerald-500/15 dark:via-slate-900 dark:to-slate-900 border-emerald-200/70 dark:border-emerald-500/30"
+                : "bg-gradient-to-br from-amber-50/70 via-white to-white dark:from-amber-500/15 dark:via-slate-900 dark:to-slate-900 border-amber-200/70 dark:border-amber-500/30"
+            }`}
+          >
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              {roiPayback.isBreakEven ? "Surplus Setelah Balik Modal" : "Sisa Menuju Balik Modal"}
+            </span>
+            <p
+              className={`text-xl font-black font-mono tabular-nums ${
+                roiPayback.isBreakEven
+                  ? "text-emerald-700 dark:text-emerald-300"
+                  : "text-amber-700 dark:text-amber-300"
+              }`}
+            >
+              {formatCurrency(
+                roiPayback.isBreakEven
+                  ? roiPayback.netSurplusAfterPayback
+                  : roiPayback.remainingPayback
+              )}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              {roiPayback.totalCapitalInvested === 0
+                ? "Menunggu pencatatan modal awal / setoran modal"
+                : roiPayback.isBreakEven
+                  ? "Modal pokok 100% telah kembali ke Owner"
+                  : `Tersisa ${Math.max(0, 100 - roiPayback.roiPercent).toFixed(1)}% lagi menuju BEP`}
             </p>
           </div>
         </div>

@@ -52,12 +52,14 @@ import {
   computePeriodicOpnameCogs,
   computeCashLiquidityBreakdown,
   computeOwnerProfitAllocation,
+  computeOwnerRoiPayback,
   computePeriodSavingsFlow,
   computePeriodFinancialSummary,
   normalizeProfitSharePercentages,
   isCapexCashTransaction,
   isAdminBankOrMdrTransaction,
   isNonOperationalCashTransaction,
+  isOwnerCapitalInjectionCashTransaction,
   buildIngredientCategoryList,
   filterIngredientCategoriesByDivision,
   resolveIngredientCategoryDivision,
@@ -6907,6 +6909,156 @@ test("50d. groupImportedPurchaseOrders membawa unitMode/conversionFactor/notes &
   );
   assert.strictEqual(menuPlan.productsToCreate.length, 1);
   assert.strictEqual(menuPlan.productsToCreate[0].variants[0].productId, "");
+});
+
+// -------------------------------------------------------------
+// TEST SUITE 51: SOLE OWNER-INVESTOR MODAL INJECTION & ROI PAYBACK
+// -------------------------------------------------------------
+console.log("\n[Suite 51] Setoran Modal Owner & Progres Balik Modal (ROI)...");
+
+test("51a. Setoran Modal Owner terdeteksi non-omzet pada P&L namun tetap menambah saldo likuiditas kas", () => {
+  const accounts: CashAccount[] = [
+    { id: "bank-1", name: "Bank BCA", type: "BANK", isDefault: true },
+  ];
+  const cashTxs: CashTransaction[] = [
+    {
+      id: "c-sale",
+      accountId: "bank-1",
+      type: "CASH_IN",
+      date: "2026-07-10",
+      amount: 5000000,
+      description: "Penjualan Harian",
+      category: "Penjualan Toko",
+      categoryId: "cat-penjualan",
+    },
+    {
+      id: "c-modal",
+      accountId: "bank-1",
+      type: "CASH_IN",
+      date: "2026-07-12",
+      amount: 20000000,
+      description: "Setoran Modal Owner: Tambah mesin kopi",
+      category: "Setoran Modal Owner",
+      categoryId: null,
+      referenceId: "MODAL-OWNER:1",
+    },
+    {
+      id: "c-opex",
+      accountId: "bank-1",
+      type: "CASH_OUT",
+      date: "2026-07-15",
+      amount: 1000000,
+      description: "Listrik",
+      category: "Listrik & PLN",
+      categoryId: "cat-listrik",
+    },
+  ];
+
+  assert.strictEqual(isOwnerCapitalInjectionCashTransaction(cashTxs[1]), true);
+  assert.strictEqual(isOwnerCapitalInjectionCashTransaction(cashTxs[0]), false);
+  assert.strictEqual(isOwnerCapitalInjectionCashTransaction(cashTxs[2]), false);
+  assert.strictEqual(isNonOperationalCashTransaction(cashTxs[1]), true);
+
+  const summary = computePeriodFinancialSummary({
+    period: "2026-07",
+    salesTransactions: [],
+    dailySalesRecaps: [],
+    cashTransactions: cashTxs,
+    expenseCategories: [],
+    payrollRecords: [],
+    recipes: [],
+    ingredients: [],
+    products: [],
+    stockOpnames: [],
+    stockOpnameItems: [],
+    purchaseOrders: [],
+    cashAccounts: accounts,
+  });
+
+  // Setoran modal tidak boleh masuk omzet / laba P&L
+  assert.strictEqual(summary.recognizedRevenue, 5000000);
+  assert.strictEqual(summary.totalOperationalCashIn, 5000000);
+  assert.strictEqual(summary.netProfit, 4000000);
+
+  // Tetapi tetap masuk likuiditas kas riil
+  const liquidity = computeCashLiquidityBreakdown(accounts, cashTxs);
+  assert.strictEqual(liquidity.totalLiquidity, 24000000);
+});
+
+test("51b. computeOwnerRoiPayback menghitung balik modal parsial & surplus pasca-BEP dengan akurat", () => {
+  const partialTxs: CashTransaction[] = [
+    {
+      id: "m-1",
+      accountId: "bank-1",
+      type: "CASH_IN",
+      date: "2026-07-05",
+      amount: 50000000,
+      description: "Setoran Modal Owner: Renovasi bar",
+      category: "Setoran Modal Owner",
+      referenceId: "MODAL-OWNER:1",
+    },
+    {
+      id: "p-1",
+      accountId: "bank-1",
+      type: "CASH_OUT",
+      date: "2026-08-01",
+      amount: 30000000,
+      description: "Prive Owner: Periode Juli",
+      category: "Prive Owner",
+      referenceId: "PRIVE-OWNER:1",
+    },
+    {
+      id: "p-2",
+      accountId: "bank-1",
+      type: "CASH_OUT",
+      date: "2026-09-01",
+      amount: 15000000,
+      description: "Prive Owner: Periode Agustus",
+      category: "Prive Owner",
+      referenceId: "PRIVE-OWNER:2",
+    },
+  ];
+
+  const partial = computeOwnerRoiPayback({
+    initialCapital: 100000000,
+    cashTransactions: partialTxs,
+  });
+  assert.strictEqual(partial.initialCapital, 100000000);
+  assert.strictEqual(partial.additionalCapitalTotal, 50000000);
+  assert.strictEqual(partial.totalCapitalInvested, 150000000);
+  assert.strictEqual(partial.totalPriveReturned, 45000000);
+  assert.strictEqual(partial.totalCapitalReturned, 45000000);
+  assert.strictEqual(partial.remainingPayback, 105000000);
+  assert.strictEqual(partial.netSurplusAfterPayback, 0);
+  assert.strictEqual(partial.roiPercent, 30);
+  assert.strictEqual(partial.progressBarPercent, 30);
+  assert.strictEqual(partial.isBreakEven, false);
+  assert.strictEqual(partial.capitalInjectionCount, 1);
+  assert.strictEqual(partial.priveCount, 2);
+
+  const surplusTxs: CashTransaction[] = [
+    ...partialTxs,
+    {
+      id: "p-3",
+      accountId: "bank-1",
+      type: "CASH_OUT",
+      date: "2026-10-01",
+      amount: 135000000,
+      description: "Prive Owner: Pelunasan balik modal & profit",
+      category: "Prive Owner",
+      referenceId: "PRIVE-OWNER:3",
+    },
+  ];
+  const breakEven = computeOwnerRoiPayback({
+    initialCapital: 100000000,
+    cashTransactions: surplusTxs,
+  });
+  assert.strictEqual(breakEven.totalCapitalReturned, 180000000);
+  assert.strictEqual(breakEven.remainingPayback, 0);
+  assert.strictEqual(breakEven.netSurplusAfterPayback, 30000000);
+  assert.strictEqual(breakEven.roiPercent, 120);
+  assert.strictEqual(breakEven.progressBarPercent, 100);
+  assert.strictEqual(breakEven.isBreakEven, true);
 });
 
 // -------------------------------------------------------------

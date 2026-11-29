@@ -1352,6 +1352,9 @@ export function isNonOperationalCashTransaction(
     cat === "saldo awal" ||
     cat.includes("prive") ||
     cat.includes("setoran modal") ||
+    cat.includes("tambahan modal") ||
+    cat.includes("modal owner") ||
+    cat.includes("modal awal") ||
     cat.includes("penarikan modal") ||
     cat.includes("bagi hasil") ||
     cat.includes("dividen") ||
@@ -1363,6 +1366,8 @@ export function isNonOperationalCashTransaction(
     desc.startsWith("opening:") ||
     desc.includes("prive owner") ||
     desc.includes("setoran modal") ||
+    desc.includes("tambahan modal") ||
+    desc.includes("suntik modal") ||
     desc.includes("penarikan modal") ||
     desc.includes("bagi hasil investor") ||
     desc.includes("dividen") ||
@@ -1372,6 +1377,8 @@ export function isNonOperationalCashTransaction(
     ref.startsWith("OPENING-") ||
     ref.startsWith("OPENING:") ||
     ref.startsWith("PRIVE-") ||
+    ref.startsWith("MODAL-OWNER:") ||
+    ref.startsWith("CAPITAL-IN:") ||
     ref.startsWith("INVESTOR-SHARE:") ||
     ref.startsWith("DIVIDEN:")
   );
@@ -2510,6 +2517,27 @@ export function isInvestorDistributionCashTransaction(
   );
 }
 
+/** Mengecek apakah transaksi kas masuk merupakan setoran / suntikan modal owner (non-omzet). */
+export function isOwnerCapitalInjectionCashTransaction(
+  t: Pick<CashTransaction, "type" | "category" | "description" | "referenceId">
+): boolean {
+  if (t.type !== "CASH_IN") return false;
+  const cat = String(t.category || "").trim().toLowerCase();
+  const desc = String(t.description || "").trim().toLowerCase();
+  const ref = String(t.referenceId || "").trim().toUpperCase();
+  return (
+    ref.startsWith("MODAL-OWNER:") ||
+    ref.startsWith("CAPITAL-IN:") ||
+    cat.includes("setoran modal") ||
+    cat.includes("tambahan modal") ||
+    cat.includes("modal owner") ||
+    cat.includes("modal awal") ||
+    desc.includes("setoran modal") ||
+    desc.includes("tambahan modal") ||
+    desc.includes("suntik modal")
+  );
+}
+
 /** Menormalkan persentase bagi hasil (default 70% Owner / 30% Tabungan Kedai / 0% Investor, total wajib 100%). */
 export function normalizeProfitSharePercentages(input?: {
   ownerPercent?: unknown;
@@ -2631,6 +2659,71 @@ export function computeOwnerProfitAllocation(params: {
     reserveRemainingToTransfer: reserveShareAmount - netSavingsAllocation,
     capexExpense,
     retainedProfitAfterPrive: netProfit - ownerPriveTotal - investorPaidTotal,
+  };
+}
+
+export interface OwnerRoiPaybackSummary {
+  initialCapital: number;
+  additionalCapitalTotal: number;
+  totalCapitalInvested: number;
+  totalPriveReturned: number;
+  totalInvestorReturned: number;
+  totalCapitalReturned: number;
+  remainingPayback: number;
+  netSurplusAfterPayback: number;
+  roiPercent: number;
+  progressBarPercent: number;
+  isBreakEven: boolean;
+  capitalInjectionCount: number;
+  priveCount: number;
+}
+
+/** Menghitung progres balik modal (ROI) kumulatif owner berdasarkan modal awal + setoran modal vs akumulasi prive. */
+export function computeOwnerRoiPayback(params: {
+  initialCapital?: number;
+  cashTransactions: CashTransaction[];
+}): OwnerRoiPaybackSummary {
+  const initialCapital = Math.max(0, Math.round(Number(params.initialCapital) || 0));
+  const txs = params.cashTransactions || [];
+  const capitalTxs = txs.filter((t) => isOwnerCapitalInjectionCashTransaction(t));
+  const priveTxs = txs.filter((t) => isOwnerPriveCashTransaction(t));
+  const investorTxs = txs.filter((t) => isInvestorDistributionCashTransaction(t));
+
+  const additionalCapitalTotal = Math.round(
+    capitalTxs.reduce((sum, t) => sum + (Number(t.amount) || 0), 0)
+  );
+  const totalCapitalInvested = initialCapital + additionalCapitalTotal;
+  const totalPriveReturned = Math.round(
+    priveTxs.reduce((sum, t) => sum + (Number(t.amount) || 0), 0)
+  );
+  const totalInvestorReturned = Math.round(
+    investorTxs.reduce((sum, t) => sum + (Number(t.amount) || 0), 0)
+  );
+  const totalCapitalReturned = totalPriveReturned + totalInvestorReturned;
+  const remainingPayback = Math.max(0, totalCapitalInvested - totalCapitalReturned);
+  const netSurplusAfterPayback = Math.max(0, totalCapitalReturned - totalCapitalInvested);
+  const roiPercent =
+    totalCapitalInvested > 0
+      ? Math.round((totalCapitalReturned / totalCapitalInvested) * 1000) / 10
+      : 0;
+  const progressBarPercent = Math.min(100, Math.max(0, roiPercent));
+  const isBreakEven =
+    totalCapitalInvested > 0 && totalCapitalReturned >= totalCapitalInvested;
+
+  return {
+    initialCapital,
+    additionalCapitalTotal,
+    totalCapitalInvested,
+    totalPriveReturned,
+    totalInvestorReturned,
+    totalCapitalReturned,
+    remainingPayback,
+    netSurplusAfterPayback,
+    roiPercent,
+    progressBarPercent,
+    isBreakEven,
+    capitalInjectionCount: capitalTxs.length,
+    priveCount: priveTxs.length,
   };
 }
 
