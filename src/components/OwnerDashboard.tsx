@@ -81,6 +81,7 @@ import {
   RotateCcw,
   Trash2,
   Lock,
+  History,
 } from "lucide-react";
 import { exportMasterExecutiveReportPDF } from "../utils/export";
 import { exportMasterExecutiveReportXlsx } from "../utils/exportXlsx";
@@ -1576,7 +1577,24 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
             )}
             <button
               type="button"
-              onClick={() => onNavigate("cashflow")}
+              onClick={() => {
+                if (typeof window !== "undefined") {
+                  try {
+                    window.sessionStorage.setItem("julias_finance_reports_tab", "owner_history");
+                  } catch {
+                    // ignore storage errors
+                  }
+                }
+                onNavigate("finance_reports");
+              }}
+              className="text-xs font-bold text-slate-700 dark:text-slate-200 hover:text-brand-700 dark:hover:text-brand-300 flex items-center gap-1 cursor-pointer bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 transition-all"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>Riwayat Bagi Laba</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate("cash_flow")}
               className="text-xs font-bold text-brand-600 dark:text-brand-300 hover:text-brand-700 dark:hover:text-brand-200 flex items-center gap-1 cursor-pointer bg-brand-50/70 dark:bg-brand-500/15 hover:bg-brand-50 dark:hover:bg-brand-500/25 px-3 py-1.5 rounded-xl border border-brand-200/60 dark:border-brand-500/30 transition-all"
             >
               <span>Catat Setor / Prive</span>

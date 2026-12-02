@@ -23,6 +23,7 @@ import {
   computeRevenueCategoryBreakdown,
   getSaleTransactionAmount,
   isNonOperationalCashTransaction,
+  type OwnerEquityHistoryResult,
 } from "./financeMetrics";
 import {
   calculateWorkDurationHours,
@@ -1687,5 +1688,133 @@ export const exportShiftsToPDF = ({
     },
   });
   doc.save(`Laporan_Shift_Kasir_${periodLabel.replace(/\s+/g, "_")}.pdf`);
+};
+
+export const exportOwnerEquityHistoryPDF = ({
+  history,
+  settings,
+  periodLabel = "Semua_Periode",
+}: {
+  history: OwnerEquityHistoryResult;
+  settings: Settings;
+  periodLabel?: string;
+}) => {
+  const doc = createJsPdfDoc("l", "mm", "a4");
+  setupPdfHeader(doc, settings, "Laporan Riwayat Bagi Laba & Modal Owner", periodLabel);
+
+  const { roiSummary, hasInvestorActivity } = history;
+  autoTable(doc, {
+    startY: 54,
+    head: [[
+      "Total Modal Disetor",
+      "Total Kembali (Prive)",
+      roiSummary.isBreakEven ? "Surplus Pasca-BEP" : "Sisa Balik Modal",
+      "Progres ROI",
+      "Akumulasi Laba Bersih",
+      "Akumulasi Hak Owner",
+    ]],
+    body: [[
+      formatCurrency(roiSummary.totalCapitalInvested),
+      formatCurrency(roiSummary.totalCapitalReturned),
+      formatCurrency(
+        roiSummary.isBreakEven
+          ? roiSummary.netSurplusAfterPayback
+          : roiSummary.remainingPayback
+      ),
+      `${roiSummary.roiPercent.toFixed(1)}%${roiSummary.isBreakEven ? " (BEP)" : ""}`,
+      formatCurrency(history.totalNetProfit),
+      formatCurrency(history.totalOwnerShare),
+    ]],
+    theme: "grid",
+    headStyles: { fillColor: [27, 44, 192], textColor: [255, 255, 255], fontStyle: "bold", fontSize: 8.5 },
+    bodyStyles: { fontStyle: "bold", fontSize: 9, halign: "right" },
+  });
+
+  const monthlyStartY = ((doc as any).lastAutoTable?.finalY || 74) + 8;
+  const monthlyHead = [
+    "Periode",
+    "Status",
+    "Omzet Bersih",
+    "Laba Bersih",
+    "Hak Owner",
+    "Prive Ditarik",
+    "Sisa Hak Owner",
+    "Tabungan Kedai",
+    "Setoran Modal",
+    "CapEx",
+    ...(hasInvestorActivity ? ["Investor"] : []),
+  ];
+
+  const monthlyBody =
+    history.monthlyRows.length > 0
+      ? [
+          ...history.monthlyRows.map((r) => [
+            r.period,
+            r.status === "CLOSED" ? "Tutup Buku" : "Berjalan",
+            formatCurrency(r.netSales),
+            formatCurrency(r.netProfit),
+            `${formatCurrency(r.ownerShareAmount)} (${r.ownerSharePercent}%)`,
+            formatCurrency(r.ownerPriveTotal),
+            formatCurrency(r.ownerRemainingEntitlement),
+            formatCurrency(r.reserveShareAmount),
+            formatCurrency(r.capitalInjectedTotal),
+            formatCurrency(r.capexExpense),
+            ...(hasInvestorActivity ? [formatCurrency(r.investorPaidTotal)] : []),
+          ]),
+          [
+            "TOTAL",
+            `${history.monthlyRows.length} Bulan`,
+            formatCurrency(history.monthlyRows.reduce((s, r) => s + r.netSales, 0)),
+            formatCurrency(history.totalNetProfit),
+            formatCurrency(history.totalOwnerShare),
+            formatCurrency(history.totalOwnerPrive),
+            formatCurrency(history.totalOwnerRemaining),
+            formatCurrency(history.totalReserveShare),
+            formatCurrency(history.monthlyRows.reduce((s, r) => s + r.capitalInjectedTotal, 0)),
+            formatCurrency(history.totalCapex),
+            ...(hasInvestorActivity ? [formatCurrency(history.totalInvestorPaid)] : []),
+          ],
+        ]
+      : [["-", "Belum ada data periode", "-", "-", "-", "-", "-", "-", "-", "-", ...(hasInvestorActivity ? ["-"] : [])]];
+
+  autoTable(doc, {
+    startY: monthlyStartY,
+    head: [monthlyHead],
+    body: monthlyBody,
+    theme: "grid",
+    headStyles: { fillColor: [15, 24, 96], textColor: [255, 255, 255], fontStyle: "bold", fontSize: 8 },
+    styles: { fontSize: 7.5 },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+  });
+
+  const ledgerStartY = ((doc as any).lastAutoTable?.finalY || 120) + 8;
+  const ledgerBody =
+    history.ledgerRows.length > 0
+      ? history.ledgerRows.map((l) => [
+          formatDateIndo(l.date),
+          l.typeLabel,
+          l.accountName,
+          l.counterparty,
+          l.description,
+          formatCurrency(l.amount),
+          `${l.runningRoiPercent.toFixed(1)}%`,
+        ])
+      : [["-", "Belum ada mutasi Prive atau Setoran Modal Owner", "-", "-", "-", "-", "-"]];
+
+  autoTable(doc, {
+    startY: ledgerStartY,
+    head: [["Tanggal", "Jenis", "Pos Kas", "Pihak", "Keterangan", "Nominal", "ROI Akum."]],
+    body: ledgerBody,
+    theme: "grid",
+    headStyles: { fillColor: [5, 150, 105], textColor: [255, 255, 255], fontStyle: "bold", fontSize: 8 },
+    styles: { fontSize: 7.5 },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: {
+      5: { halign: "right" },
+      6: { halign: "right" },
+    },
+  });
+
+  doc.save(`Laporan_Riwayat_Bagi_Laba_Owner_${periodLabel.replace(/\s+/g, "_")}.pdf`);
 };
 

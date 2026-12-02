@@ -21,6 +21,7 @@ import {
   getSaleTransactionAmount,
   isNonOperationalCashTransaction,
   parseBankStatementAmount,
+  type OwnerEquityHistoryResult,
 } from "./financeMetrics";
 import { DEFAULT_STORE_TIMEZONE, getLocalDateString } from "./dateUtils";
 import {
@@ -1620,6 +1621,152 @@ export const exportShiftsToXlsx = async ({
           "text",
         ],
         totalRow: ["TOTAL", "", `${shifts.length} Shift`, totalStart, totalExp, totalAct, totalDiff, ""],
+      },
+    ],
+  });
+};
+
+export const exportOwnerEquityHistoryXlsx = async ({
+  history,
+  settings,
+  periodLabel = "Semua_Periode",
+}: {
+  history: OwnerEquityHistoryResult;
+  settings: Settings;
+  periodLabel?: string;
+}) => {
+  const brandName = settings.brandName || "Julia's • Specialty Room • Coffee • Eatery";
+  const { roiSummary, hasInvestorActivity } = history;
+
+  const monthlyHeaders = [
+    "Periode",
+    "Status",
+    "Omzet Bersih (Rp)",
+    "Laba Bersih (Rp)",
+    "Porsi Owner",
+    "Hak Owner (Rp)",
+    "Prive Ditarik (Rp)",
+    "Sisa Hak Owner (Rp)",
+    "Tabungan Kedai (Rp)",
+    "Setoran Modal (Rp)",
+    "CapEx (Rp)",
+    ...(hasInvestorActivity ? ["Hak Investor (Rp)", "Dibayar Investor (Rp)"] : []),
+  ];
+
+  const monthlyFormats = [
+    "text",
+    "text",
+    "currency",
+    "currency",
+    "percent",
+    "currency",
+    "currency",
+    "currency",
+    "currency",
+    "currency",
+    "currency",
+    ...(hasInvestorActivity ? (["currency", "currency"] as const) : []),
+  ] as const;
+
+  const monthlyRows = history.monthlyRows.map((r) => [
+    r.period,
+    r.status === "CLOSED" ? "Tutup Buku" : "Berjalan",
+    r.netSales,
+    r.netProfit,
+    (Number(r.ownerSharePercent) || 0) / 100,
+    r.ownerShareAmount,
+    r.ownerPriveTotal,
+    r.ownerRemainingEntitlement,
+    r.reserveShareAmount,
+    r.capitalInjectedTotal,
+    r.capexExpense,
+    ...(hasInvestorActivity ? [r.investorShareAmount, r.investorPaidTotal] : []),
+  ]);
+
+  const totalNetSales = history.monthlyRows.reduce((s, r) => s + r.netSales, 0);
+  const totalCapitalInjected = history.monthlyRows.reduce((s, r) => s + r.capitalInjectedTotal, 0);
+  const monthlyTotalRow = [
+    "TOTAL",
+    `${history.monthlyRows.length} Bulan`,
+    totalNetSales,
+    history.totalNetProfit,
+    "",
+    history.totalOwnerShare,
+    history.totalOwnerPrive,
+    history.totalOwnerRemaining,
+    history.totalReserveShare,
+    totalCapitalInjected,
+    history.totalCapex,
+    ...(hasInvestorActivity ? [history.totalInvestorShare, history.totalInvestorPaid] : []),
+  ];
+
+  const ledgerRows = history.ledgerRows.map((l) => [
+    toDateIndo(l.date),
+    l.period,
+    l.typeLabel,
+    l.accountName,
+    l.counterparty,
+    l.description,
+    l.amount,
+    l.runningCapitalInvested,
+    l.runningReturned,
+    l.runningRoiPercent / 100,
+  ]);
+
+  await buildStyledWorkbook({
+    filename: `Riwayat_Bagi_Laba_Owner_${periodLabel.replace(/\s+/g, "_")}`,
+    brandName,
+    sheets: [
+      {
+        name: "Riwayat Bulanan Bagi Laba",
+        title: "Laporan Riwayat Bulanan Bagi Laba Bersih & Modal Owner",
+        subtitle: `${brandName} • Modal Disetor: Rp ${roiSummary.totalCapitalInvested.toLocaleString("id-ID")} • Total Kembali: Rp ${roiSummary.totalCapitalReturned.toLocaleString("id-ID")} (ROI ${roiSummary.roiPercent.toFixed(1)}%)`,
+        headers: monthlyHeaders,
+        rows: monthlyRows,
+        columnFormats: [...monthlyFormats],
+        totalRow: monthlyTotalRow,
+      },
+      {
+        name: "Buku Prive & Modal Owner",
+        title: "Buku Kronologis Prive, Setoran Modal & Progres Balik Modal (ROI)",
+        subtitle: `${brandName} • Modal Awal: Rp ${roiSummary.initialCapital.toLocaleString("id-ID")} • ${history.ledgerRows.length} transaksi`,
+        headers: [
+          "Tanggal",
+          "Periode",
+          "Jenis Transaksi",
+          "Pos Kas / Rekening",
+          "Penerima / Penyetor",
+          "Keterangan",
+          "Nominal (Rp)",
+          "Akumulasi Modal (Rp)",
+          "Akumulasi Kembali (Rp)",
+          "Progres ROI",
+        ],
+        rows: ledgerRows,
+        columnFormats: [
+          "text",
+          "text",
+          "text",
+          "text",
+          "text",
+          "text",
+          "currency",
+          "currency",
+          "currency",
+          "percent",
+        ],
+        totalRow: [
+          "RINGKASAN AKUMULASI",
+          "",
+          "",
+          "",
+          "",
+          `${history.ledgerRows.length} Transaksi`,
+          "",
+          roiSummary.totalCapitalInvested,
+          roiSummary.totalCapitalReturned,
+          roiSummary.roiPercent / 100,
+        ],
       },
     ],
   });

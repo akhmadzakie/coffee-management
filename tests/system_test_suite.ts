@@ -51,6 +51,7 @@ import {
   calculateFnbHealthMetrics,
   computePeriodicOpnameCogs,
   computeCashLiquidityBreakdown,
+  computeOwnerEquityHistory,
   computeOwnerProfitAllocation,
   computeOwnerRoiPayback,
   computePeriodSavingsFlow,
@@ -190,6 +191,7 @@ import {
   Budget,
   CashTransaction,
   CashAccount,
+  ClosedPeriod,
   DailyAttendance,
   DailySalesRecap,
   Employee,
@@ -215,6 +217,7 @@ import {
   formatWitaTimeHm,
   getWitaTimeMinutes,
   resolveCanonicalEmployeeId,
+  resolveUserOwnPayslips,
   syncAttendanceRecordsWithDaily,
 } from "../src/utils/attendanceRecap";
 import {
@@ -7059,6 +7062,313 @@ test("51b. computeOwnerRoiPayback menghitung balik modal parsial & surplus pasca
   assert.strictEqual(breakEven.roiPercent, 120);
   assert.strictEqual(breakEven.progressBarPercent, 100);
   assert.strictEqual(breakEven.isBreakEven, true);
+});
+
+// -------------------------------------------------------------
+// TEST SUITE 52: MANAGER & FINANCE SELF-SERVICE PAYSLIPS
+// -------------------------------------------------------------
+console.log("\n[Suite 52] Resolusi Slip Gaji Mandiri (Manager & Finance)...");
+
+test("52. resolveUserOwnPayslips mencocokkan Manager/Finance lewat username & employeeId serta mengurutkan terbaru", () => {
+  const empList: Employee[] = [
+    {
+      id: "emp-mgr",
+      username: "manager_siti",
+      name: "Siti Rahma",
+      position: "Store Manager",
+      department: "MANAGEMENT",
+      employmentType: "TETAP",
+      startDate: "2026-01-01",
+      endDate: null,
+      phone: "08111",
+      address: "Banjarmasin",
+      status: "AKTIF",
+      createdAt: "2026-01-01T00:00:00Z",
+    },
+    {
+      id: "emp-fin",
+      username: "finance_budi",
+      name: "Budi Santoso",
+      position: "Finance Officer",
+      department: "FINANCE",
+      employmentType: "TETAP",
+      startDate: "2026-01-01",
+      endDate: null,
+      phone: "08222",
+      address: "Banjarmasin",
+      status: "AKTIF",
+      createdAt: "2026-01-01T00:00:00Z",
+    },
+    {
+      id: "emp-bar",
+      username: "barista_andi",
+      name: "Andi",
+      position: "Barista",
+      department: "BAR",
+      employmentType: "TETAP",
+      startDate: "2026-01-01",
+      endDate: null,
+      phone: "08333",
+      address: "Banjarmasin",
+      status: "AKTIF",
+      createdAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  const userList = [
+    { id: "usr-mgr", username: "manager_siti" },
+    { id: "usr-fin", username: "finance_budi", employeeId: "emp-fin" },
+    { id: "usr-unlinked", username: "guest_admin" },
+  ];
+  const baseSlip = {
+    basicSalary: 5000000,
+    mealAllowance: 500000,
+    positionAllowance: 500000,
+    kpiBonus: 0,
+    transportAllowance: 0,
+    overtimePay: 0,
+    alphaDeduction: 0,
+    otherDeductions: 0,
+    grossPay: 6000000,
+    netPay: 6000000,
+    paidDate: null,
+    paidVia: null,
+    notes: null,
+    createdBy: "manager",
+    createdAt: "2026-11-01T00:00:00Z",
+  };
+  const slips: PayrollRecord[] = [
+    { ...baseSlip, id: "pay-mgr-10", employeeId: "emp-mgr", period: "2026-10", status: "PAID", paidDate: "2026-11-01" },
+    { ...baseSlip, id: "pay-mgr-11", employeeId: "emp-mgr", period: "2026-11", status: "APPROVED" },
+    { ...baseSlip, id: "pay-fin-user", employeeId: "usr-fin", period: "2026-10", status: "PAID" },
+    { ...baseSlip, id: "pay-fin-emp", employeeId: "emp-fin", period: "2026-11", status: "DRAFT" },
+    { ...baseSlip, id: "pay-bar-11", employeeId: "emp-bar", period: "2026-11", status: "PAID" },
+  ];
+
+  // Manager cocok via username (meski User.employeeId kosong) & urut periode terbaru dulu
+  const mgrRes = resolveUserOwnPayslips({
+    currentUser: { id: "usr-mgr", username: "MANAGER_SITI", name: "Siti Rahma" },
+    employees: empList,
+    users: userList,
+    payrollRecords: slips,
+  });
+  assert.strictEqual(mgrRes.matchedEmployee?.id, "emp-mgr");
+  assert.strictEqual(mgrRes.canonicalEmployeeId, "emp-mgr");
+  assert.deepStrictEqual(mgrRes.payslips.map((p) => p.id), ["pay-mgr-11", "pay-mgr-10"]);
+
+  // Finance cocok via employeeId & menarik slip yang tersimpan atas user.id maupun employee.id
+  const finRes = resolveUserOwnPayslips({
+    currentUser: { id: "usr-fin", username: "finance_budi", name: "Budi Santoso", employeeId: "emp-fin" },
+    employees: empList,
+    users: userList,
+    payrollRecords: slips,
+  });
+  assert.strictEqual(finRes.matchedEmployee?.id, "emp-fin");
+  assert.deepStrictEqual(finRes.payslips.map((p) => p.id), ["pay-fin-emp", "pay-fin-user"]);
+
+  // Akun yang belum terdaftar di SDM mengembalikan kosong dengan matchedEmployee null
+  const unlinkedRes = resolveUserOwnPayslips({
+    currentUser: { id: "usr-unlinked", username: "guest_admin", name: "Admin Baru" },
+    employees: empList,
+    users: userList,
+    payrollRecords: slips,
+  });
+  assert.strictEqual(unlinkedRes.matchedEmployee, null);
+  assert.strictEqual(unlinkedRes.payslips.length, 0);
+});
+
+// -------------------------------------------------------------
+// TEST SUITE 53: RIWAYAT BAGI LABA & MUTASI MODAL OWNER
+// -------------------------------------------------------------
+console.log("\n[Suite 53] Laporan Riwayat Bagi Laba & Mutasi Modal Owner...");
+
+test("53a. computeOwnerEquityHistory mempertahankan snapshot Tutup Buku dan menghitung periode berjalan dengan urut terbaru", () => {
+  const accounts: CashAccount[] = [
+    { id: "bank-bca", name: "Bank BCA", type: "BANK", isDefault: true },
+  ];
+  const closedPeriods: ClosedPeriod[] = [
+    {
+      id: "cp-2026-08",
+      period: "2026-08",
+      closedAt: "2026-09-01T10:00:00Z",
+      closedBy: "Manager",
+      notes: "Arsip Agustus",
+      snapshot: {
+        netSales: 50000000,
+        effectiveCOGS: 15000000,
+        grossProfit: 35000000,
+        totalOPEX: 15000000,
+        netProfit: 20000000,
+        ownerPriveTotal: 10000000,
+        savingsDepositTotal: 6000000,
+        capexExpense: 0,
+        ownerSharePercent: 70,
+        reserveSharePercent: 30,
+        investorSharePercent: 0,
+        ownerShareAmount: 14000000,
+        reserveShareAmount: 6000000,
+        investorShareAmount: 0,
+        ownerRemainingEntitlement: 4000000,
+        endingOperationalBalance: 25000000,
+        endingSavingsBalance: 6000000,
+        capturedAt: "2026-09-01T10:00:00Z",
+      },
+    },
+  ];
+  const cashTxs: CashTransaction[] = [
+    {
+      id: "tx-aug-sale",
+      accountId: "bank-bca",
+      type: "CASH_IN",
+      date: "2026-08-15",
+      amount: 1000000, // sengaja kecil untuk membuktikan snapshot 2026-08 dipertahankan
+      description: "Penjualan Agustus",
+      category: "Penjualan Toko",
+      categoryId: "cat-penjualan",
+    },
+    {
+      id: "tx-aug-prive",
+      accountId: "bank-bca",
+      type: "CASH_OUT",
+      date: "2026-08-28",
+      amount: 10000000,
+      description: "Prive Owner Agustus",
+      category: "Prive Owner",
+      referenceId: "PRIVE-OWNER:1",
+    },
+    {
+      id: "tx-sep-sale",
+      accountId: "bank-bca",
+      type: "CASH_IN",
+      date: "2026-09-10",
+      amount: 12000000,
+      description: "Penjualan September",
+      category: "Penjualan Toko",
+      categoryId: "cat-penjualan",
+    },
+    {
+      id: "tx-sep-opex",
+      accountId: "bank-bca",
+      type: "CASH_OUT",
+      date: "2026-09-12",
+      amount: 2000000,
+      description: "Listrik September",
+      category: "Listrik & PLN",
+      categoryId: "cat-listrik",
+    },
+    {
+      id: "tx-sep-prive",
+      accountId: "bank-bca",
+      type: "CASH_OUT",
+      date: "2026-09-25",
+      amount: 5000000,
+      description: "Prive Owner September",
+      category: "Prive Owner",
+      referenceId: "PRIVE-OWNER:2",
+    },
+  ];
+
+  const res = computeOwnerEquityHistory({
+    currentPeriod: "2026-09",
+    initialCapital: 100000000,
+    ownerPercent: 70,
+    reservePercent: 30,
+    investorPercent: 0,
+    closedPeriods,
+    cashTransactions: cashTxs,
+    cashAccounts: accounts,
+  });
+
+  assert.deepStrictEqual(res.monthlyRows.map((r) => r.period), ["2026-09", "2026-08"]);
+  assert.strictEqual(res.hasInvestorActivity, false);
+
+  const sepRow = res.monthlyRows[0];
+  assert.strictEqual(sepRow.status, "OPEN");
+  assert.strictEqual(sepRow.netProfit, 10000000);
+  assert.strictEqual(sepRow.ownerShareAmount, 7000000);
+  assert.strictEqual(sepRow.ownerPriveTotal, 5000000);
+  assert.strictEqual(sepRow.ownerRemainingEntitlement, 2000000);
+  assert.strictEqual(sepRow.reserveShareAmount, 3000000);
+
+  const augRow = res.monthlyRows[1];
+  assert.strictEqual(augRow.status, "CLOSED");
+  assert.strictEqual(augRow.netProfit, 20000000);
+  assert.strictEqual(augRow.ownerShareAmount, 14000000);
+  assert.strictEqual(augRow.ownerRemainingEntitlement, 4000000);
+
+  assert.strictEqual(res.totalNetProfit, 30000000);
+  assert.strictEqual(res.totalOwnerShare, 21000000);
+  assert.strictEqual(res.totalOwnerPrive, 15000000);
+  assert.strictEqual(res.totalOwnerRemaining, 6000000);
+});
+
+test("53b. ledgerRows computeOwnerEquityHistory menyusun saldo akumulasi modal, prive & ROI kronologis", () => {
+  const accounts: CashAccount[] = [
+    { id: "bank-mandiri", name: "Mandiri Usaha", type: "BANK", isDefault: true },
+  ];
+  const txs: CashTransaction[] = [
+    {
+      id: "p-1",
+      accountId: "bank-mandiri",
+      type: "CASH_OUT",
+      date: "2026-08-05T12:00:00Z",
+      amount: 25000000,
+      description: "Prive Owner: Tahap 1",
+      category: "Prive Owner",
+      vendorName: "Owner Utama",
+      referenceId: "PRIVE-OWNER:10",
+    },
+    {
+      id: "m-1",
+      accountId: "bank-mandiri",
+      type: "CASH_IN",
+      date: "2026-08-20T12:00:00Z",
+      amount: 50000000,
+      description: "Setoran Modal Owner: Mesin Espresso Baru",
+      category: "Setoran Modal Owner",
+      vendorName: "Owner Utama",
+      referenceId: "MODAL-OWNER:20",
+    },
+    {
+      id: "p-2",
+      accountId: "bank-mandiri",
+      type: "CASH_OUT",
+      date: "2026-09-10T12:00:00Z",
+      amount: 50000000,
+      description: "Prive Owner: Tahap 2",
+      category: "Prive Owner",
+      vendorName: "Owner Utama",
+      referenceId: "PRIVE-OWNER:30",
+    },
+  ];
+
+  const res = computeOwnerEquityHistory({
+    currentPeriod: "2026-09",
+    initialCapital: 100000000,
+    ownerPercent: 70,
+    reservePercent: 30,
+    investorPercent: 0,
+    cashTransactions: txs,
+    cashAccounts: accounts,
+  });
+
+  // Terurut terbaru dulu di tampilan
+  assert.deepStrictEqual(res.ledgerRows.map((l) => l.id), ["p-2", "m-1", "p-1"]);
+  assert.strictEqual(res.ledgerRows[0].accountName, "Mandiri Usaha");
+  assert.strictEqual(res.ledgerRows[0].type, "PRIVE");
+  assert.strictEqual(res.ledgerRows[0].runningCapitalInvested, 150000000);
+  assert.strictEqual(res.ledgerRows[0].runningReturned, 75000000);
+  assert.strictEqual(res.ledgerRows[0].runningRoiPercent, 50);
+
+  // Baris tengah adalah Setoran Modal (setelah p-1, sebelum p-2)
+  assert.strictEqual(res.ledgerRows[1].type, "CAPITAL_IN");
+  assert.strictEqual(res.ledgerRows[1].runningCapitalInvested, 150000000);
+  assert.strictEqual(res.ledgerRows[1].runningReturned, 25000000);
+  assert.strictEqual(res.ledgerRows[1].runningRoiPercent, 16.7);
+
+  // Baris terlama (p-1) masih memakai Modal Awal 100jt
+  assert.strictEqual(res.ledgerRows[2].runningCapitalInvested, 100000000);
+  assert.strictEqual(res.ledgerRows[2].runningReturned, 25000000);
+  assert.strictEqual(res.ledgerRows[2].runningRoiPercent, 25);
 });
 
 // -------------------------------------------------------------

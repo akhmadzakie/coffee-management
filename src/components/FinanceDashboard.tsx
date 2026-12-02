@@ -56,6 +56,7 @@ import {
 } from "recharts";
 import { motion } from "motion/react";
 import { CustomMonthPicker } from "./common/CustomMonthPicker";
+import { MyPayslipsCard } from "./common/MyPayslipsCard";
 
 interface FinanceDashboardProps {
   onNavigate: (view: ViewState) => void;
@@ -1062,6 +1063,9 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigate }
           </button>
         </div>
       </div>
+
+      {/* ── RIWAYAT SLIP GAJI SAYA (FINANCE SELF-SERVICE) ────────────────── */}
+      <MyPayslipsCard onNavigate={onNavigate} />
 
       {/* ── FINANCE QUICK ACTIONS GRID ───────────────────────────────────── */}
       <div className="bg-slate-50/80 border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs">

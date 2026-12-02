@@ -3,6 +3,7 @@ import {
   type AttendanceRecord,
   type DailyAttendance,
   type Employee,
+  type PayrollRecord,
   type ShiftDefinition,
   type User,
 } from "../types";
@@ -161,6 +162,61 @@ export function resolveCanonicalEmployeeId(
   }
 
   return rawEmployeeId;
+}
+
+export interface UserOwnPayslipsResult {
+  matchedEmployee: Employee | null;
+  canonicalEmployeeId: string;
+  payslips: PayrollRecord[];
+}
+
+/**
+ * Mencocokkan akun user login (Employee / Manager / Finance) ke profil karyawan kanonik
+ * dan mengembalikan seluruh slip gaji miliknya berurutan dari periode terbaru.
+ */
+export function resolveUserOwnPayslips(params: {
+  currentUser: Pick<User, "id" | "username" | "name" | "employeeId"> | null | undefined;
+  employees: Employee[];
+  users: Pick<User, "id" | "username" | "employeeId">[];
+  payrollRecords: PayrollRecord[];
+}): UserOwnPayslipsResult {
+  const { currentUser, employees = [], users = [], payrollRecords = [] } = params;
+  if (!currentUser) {
+    return { matchedEmployee: null, canonicalEmployeeId: "", payslips: [] };
+  }
+
+  const cleanUser = (currentUser.username || "").toLowerCase().trim();
+  const cleanName = (currentUser.name || "").toLowerCase().trim();
+  const matchedEmployee =
+    (currentUser.employeeId ? employees.find((e) => e.id === currentUser.employeeId) : undefined) ||
+    (cleanUser ? employees.find((e) => (e.username || "").toLowerCase().trim() === cleanUser) : undefined) ||
+    employees.find((e) => e.id === currentUser.id) ||
+    (cleanName ? employees.find((e) => (e.name || "").toLowerCase().trim() === cleanName) : undefined) ||
+    null;
+
+  const canonicalEmployeeId = resolveCanonicalEmployeeId(
+    currentUser.employeeId || matchedEmployee?.id || currentUser.id || "",
+    employees,
+    users
+  );
+
+  const candidateIds = new Set<string>(
+    [canonicalEmployeeId, matchedEmployee?.id, currentUser.employeeId, currentUser.id].filter(
+      (v): v is string => Boolean(v)
+    )
+  );
+
+  const payslips = payrollRecords
+    .filter((record) => {
+      const resolvedRecordEmpId = resolveCanonicalEmployeeId(record.employeeId, employees, users);
+      return (
+        candidateIds.has(record.employeeId) ||
+        (resolvedRecordEmpId !== "" && candidateIds.has(resolvedRecordEmpId))
+      );
+    })
+    .sort((a, b) => String(b.period || "").localeCompare(String(a.period || "")));
+
+  return { matchedEmployee, canonicalEmployeeId, payslips };
 }
 
 /**

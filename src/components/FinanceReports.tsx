@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { useStore } from "../store/StoreContext";
 import { toast } from "../context/ToastContext";
@@ -15,6 +15,7 @@ import {
 import {
   calculateFnbHealthMetrics,
   computeCashLiquidityBreakdown,
+  computeOwnerEquityHistory,
   computeOwnerProfitAllocation,
   computePeriodFinancialSummary,
   computeRevenueCategoryBreakdown,
@@ -57,8 +58,10 @@ import {
   Calendar,
   KeyRound,
   ShieldCheck,
+  History,
 } from "lucide-react";
 import { ExportModal } from "./ExportModal";
+import { OwnerEquityHistoryTab } from "./OwnerEquityHistoryTab";
 import { motion, AnimatePresence } from "motion/react";
 import { CustomMonthPicker } from "./common/CustomMonthPicker";
 import { CustomDatePicker } from "./common/CustomDatePicker";
@@ -113,7 +116,35 @@ const FinanceReports: React.FC = () => {
   const [rangeEndDate, setRangeEndDate] = useState<string>(() =>
     getLocalDateString()
   );
-  const [activeTab, setActiveTab] = useState<"pnl" | "budget" | "reconciliation">("pnl");
+  const [activeTab, setActiveTab] = useState<
+    "pnl" | "budget" | "reconciliation" | "owner_history"
+  >(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const requested = window.sessionStorage.getItem("julias_finance_reports_tab");
+        if (requested === "owner_history") {
+          window.sessionStorage.removeItem("julias_finance_reports_tab");
+          return "owner_history";
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return "pnl";
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const requested = window.sessionStorage.getItem("julias_finance_reports_tab");
+      if (requested === "owner_history") {
+        window.sessionStorage.removeItem("julias_finance_reports_tab");
+        setActiveTab("owner_history");
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [periodConfirmAction, setPeriodConfirmAction] = useState<"close" | "reopen" | null>(null);
   const [closeNotes, setCloseNotes] = useState<string>("");
@@ -413,6 +444,50 @@ const FinanceReports: React.FC = () => {
     settings.profitShareReservePercent,
     settings.profitShareInvestorPercent,
   ]);
+
+  // ─── V-A2. RIWAYAT BAGI LABA & MUTASI MODAL OWNER (MULTI-PERIODE) ───────
+  const ownerEquityHistory = useMemo(
+    () =>
+      computeOwnerEquityHistory({
+        currentPeriod: getLocalPeriodString(),
+        initialCapital: settings.ownerInitialCapital,
+        ownerPercent: settings.profitShareOwnerPercent,
+        reservePercent: settings.profitShareReservePercent,
+        investorPercent: settings.profitShareInvestorPercent,
+        closedPeriods,
+        cashTransactions,
+        cashAccounts,
+        expenseCategories,
+        salesTransactions,
+        dailySalesRecaps,
+        payrollRecords,
+        recipes,
+        ingredients,
+        products,
+        stockOpnames,
+        stockOpnameItems,
+        purchaseOrders,
+      }),
+    [
+      settings.ownerInitialCapital,
+      settings.profitShareOwnerPercent,
+      settings.profitShareReservePercent,
+      settings.profitShareInvestorPercent,
+      closedPeriods,
+      cashTransactions,
+      cashAccounts,
+      expenseCategories,
+      salesTransactions,
+      dailySalesRecaps,
+      payrollRecords,
+      recipes,
+      ingredients,
+      products,
+      stockOpnames,
+      stockOpnameItems,
+      purchaseOrders,
+    ]
+  );
 
   // ─── V-B. INDIKATOR KESEHATAN BIAYA F&B & BEP OMZET ───────────────────────
   const fnbHealth = useMemo(() => {
@@ -1046,6 +1121,19 @@ const FinanceReports: React.FC = () => {
         >
           <Scale className="w-4 h-4" />
           <span>Audit &amp; Rekonsiliasi Kas</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("owner_history")}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+            activeTab === "owner_history"
+              ? "bg-brand-600 text-white shadow-sm shadow-brand-600/20"
+              : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+          }`}
+        >
+          <History className="w-4 h-4" />
+          <span>Riwayat Bagi Laba &amp; Modal</span>
         </button>
       </div>
 
@@ -2641,6 +2729,21 @@ const FinanceReports: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      {/* ── TAB 4: RIWAYAT BAGI LABA & MUTASI MODAL OWNER ────────────────── */}
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      {activeTab === "owner_history" && (
+        <OwnerEquityHistoryTab
+          history={ownerEquityHistory}
+          settings={settings}
+          onJumpToPnl={(targetPeriod) => {
+            setFilterMode("monthly");
+            setPeriod(targetPeriod);
+            setActiveTab("pnl");
+          }}
+        />
       )}
 
       {/* ── EXPORT MODAL ─────────────────────────────────────────────────── */}

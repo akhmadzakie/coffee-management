@@ -3,6 +3,8 @@ import {
   Budget,
   CashAccount,
   CashTransaction,
+  ClosedPeriod,
+  ClosedPeriodSnapshot,
   DailySalesRecap,
   Employee,
   EmployeeContract,
@@ -2724,6 +2726,374 @@ export function computeOwnerRoiPayback(params: {
     isBreakEven,
     capitalInjectionCount: capitalTxs.length,
     priveCount: priveTxs.length,
+  };
+}
+
+export type OwnerEquityLedgerType = "PRIVE" | "CAPITAL_IN" | "INVESTOR";
+
+export interface OwnerEquityLedgerRow {
+  id: string;
+  date: string;
+  period: string;
+  type: OwnerEquityLedgerType;
+  typeLabel: string;
+  accountId: string;
+  accountName: string;
+  counterparty: string;
+  description: string;
+  amount: number;
+  runningCapitalInvested: number;
+  runningReturned: number;
+  runningRoiPercent: number;
+}
+
+export interface OwnerMonthlyProfitHistoryRow {
+  period: string;
+  status: "CLOSED" | "OPEN";
+  closedAt: string | null;
+  closedBy: string | null;
+  notes: string | null;
+  netSales: number;
+  netProfit: number;
+  ownerSharePercent: number;
+  reserveSharePercent: number;
+  investorSharePercent: number;
+  ownerShareAmount: number;
+  ownerPriveTotal: number;
+  ownerRemainingEntitlement: number;
+  reserveShareAmount: number;
+  savingsDepositTotal: number;
+  investorShareAmount: number;
+  investorPaidTotal: number;
+  investorRemainingEntitlement: number;
+  capexExpense: number;
+  capitalInjectedTotal: number;
+}
+
+export interface OwnerEquityHistoryResult {
+  monthlyRows: OwnerMonthlyProfitHistoryRow[];
+  ledgerRows: OwnerEquityLedgerRow[];
+  roiSummary: OwnerRoiPaybackSummary;
+  totalNetProfit: number;
+  totalOwnerShare: number;
+  totalOwnerPrive: number;
+  totalOwnerRemaining: number;
+  totalReserveShare: number;
+  totalInvestorShare: number;
+  totalInvestorPaid: number;
+  totalCapex: number;
+  hasInvestorActivity: boolean;
+}
+
+function parseClosedPeriodSnapshotSafe(
+  rec?: ClosedPeriod | null
+): ClosedPeriodSnapshot | null {
+  if (!rec) return null;
+  if (rec.snapshot && typeof rec.snapshot === "object") {
+    return rec.snapshot;
+  }
+  if (typeof rec.snapshotJson === "string" && rec.snapshotJson.trim()) {
+    try {
+      const parsed = JSON.parse(rec.snapshotJson);
+      if (parsed && typeof parsed === "object") {
+        return parsed as ClosedPeriodSnapshot;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function extractPeriodKeySafe(rawDate?: string | null): string | null {
+  const dayKey = toLocalDateKey(rawDate);
+  if (dayKey && /^\d{4}-\d{2}/.test(dayKey)) {
+    return dayKey.slice(0, 7);
+  }
+  return extractValidPeriod(rawDate);
+}
+
+/**
+ * Menyusun laporan riwayat bulanan pembagian laba bersih (Owner, Tabungan Kedai, Investor)
+ * beserta buku kronologis mutasi Prive & Setoran Modal Owner dengan progres balik modal (ROI).
+ */
+export function computeOwnerEquityHistory(params: {
+  currentPeriod?: string;
+  initialCapital?: number;
+  ownerPercent?: number;
+  reservePercent?: number;
+  investorPercent?: number;
+  closedPeriods?: ClosedPeriod[];
+  cashTransactions: CashTransaction[];
+  cashAccounts: CashAccount[];
+  expenseCategories?: ExpenseCategory[];
+  salesTransactions?: SalesTransaction[];
+  dailySalesRecaps?: DailySalesRecap[];
+  payrollRecords?: PayrollRecord[];
+  recipes?: Recipe[];
+  ingredients?: Ingredient[];
+  products?: Product[];
+  stockOpnames?: StockOpname[];
+  stockOpnameItems?: StockOpnameItem[];
+  purchaseOrders?: PurchaseOrder[];
+}): OwnerEquityHistoryResult {
+  const {
+    currentPeriod,
+    initialCapital = 0,
+    ownerPercent,
+    reservePercent,
+    investorPercent,
+    closedPeriods = [],
+    cashTransactions = [],
+    cashAccounts = [],
+    expenseCategories = [],
+    salesTransactions = [],
+    dailySalesRecaps = [],
+    payrollRecords = [],
+    recipes = [],
+    ingredients = [],
+    products = [],
+    stockOpnames = [],
+    stockOpnameItems = [],
+    purchaseOrders = [],
+  } = params;
+
+  const pctCfg = normalizeProfitSharePercentages({
+    ownerPercent,
+    reservePercent,
+    investorPercent,
+  });
+
+  const periodSet = new Set<string>();
+  const validCurPeriod = extractValidPeriod(currentPeriod);
+  if (validCurPeriod) periodSet.add(validCurPeriod);
+
+  for (const cp of closedPeriods) {
+    const p = extractValidPeriod(cp.period);
+    if (p) periodSet.add(p);
+  }
+  for (const t of cashTransactions) {
+    const p = extractPeriodKeySafe(t.date);
+    if (p) periodSet.add(p);
+  }
+  for (const s of salesTransactions) {
+    const p = extractPeriodKeySafe(s.date);
+    if (p) periodSet.add(p);
+  }
+  for (const r of dailySalesRecaps) {
+    const p = extractPeriodKeySafe(r.date);
+    if (p) periodSet.add(p);
+  }
+  for (const pr of payrollRecords) {
+    const p = extractValidPeriod(pr.period);
+    if (p) periodSet.add(p);
+  }
+
+  const sortedPeriods = Array.from(periodSet).sort((a, b) => b.localeCompare(a));
+  const closedByPeriod = new Map<string, ClosedPeriod>();
+  for (const cp of closedPeriods) {
+    const p = extractValidPeriod(cp.period);
+    if (p) closedByPeriod.set(p, cp);
+  }
+
+  const monthlyRows: OwnerMonthlyProfitHistoryRow[] = sortedPeriods.map((period) => {
+    const periodCashTxs = cashTransactions.filter((t) => matchesPeriodDate(t.date, period));
+    const capitalInjectedTotal = Math.round(
+      periodCashTxs
+        .filter((t) => isOwnerCapitalInjectionCashTransaction(t))
+        .reduce((sum, t) => sum + (Number(t.amount) || 0), 0)
+    );
+    const investorPaidLive = Math.round(
+      periodCashTxs
+        .filter((t) => isInvestorDistributionCashTransaction(t))
+        .reduce((sum, t) => sum + (Number(t.amount) || 0), 0)
+    );
+
+    const closedRec = closedByPeriod.get(period);
+    const snapshot = parseClosedPeriodSnapshotSafe(closedRec);
+
+    if (closedRec && snapshot) {
+      const ownerPct = Math.round(Number(snapshot.ownerSharePercent ?? pctCfg.ownerPercent) || 0);
+      const reservePct = Math.round(Number(snapshot.reserveSharePercent ?? pctCfg.reservePercent) || 0);
+      const investorPct = Math.round(Number(snapshot.investorSharePercent ?? pctCfg.investorPercent) || 0);
+      const investorShareAmt = Math.round(Number(snapshot.investorShareAmount || 0));
+      return {
+        period,
+        status: "CLOSED",
+        closedAt: closedRec.closedAt || null,
+        closedBy: closedRec.closedBy || null,
+        notes: closedRec.notes || null,
+        netSales: Math.round(Number(snapshot.netSales || 0)),
+        netProfit: Math.round(Number(snapshot.netProfit || 0)),
+        ownerSharePercent: ownerPct,
+        reserveSharePercent: reservePct,
+        investorSharePercent: investorPct,
+        ownerShareAmount: Math.round(Number(snapshot.ownerShareAmount || 0)),
+        ownerPriveTotal: Math.round(Number(snapshot.ownerPriveTotal || 0)),
+        ownerRemainingEntitlement: Math.round(Number(snapshot.ownerRemainingEntitlement || 0)),
+        reserveShareAmount: Math.round(Number(snapshot.reserveShareAmount || 0)),
+        savingsDepositTotal: Math.round(Number(snapshot.savingsDepositTotal || 0)),
+        investorShareAmount: investorShareAmt,
+        investorPaidTotal: investorPaidLive,
+        investorRemainingEntitlement: investorShareAmt - investorPaidLive,
+        capexExpense: Math.round(Number(snapshot.capexExpense || 0)),
+        capitalInjectedTotal,
+      };
+    }
+
+    const summary = computePeriodFinancialSummary({
+      period,
+      salesTransactions,
+      dailySalesRecaps,
+      cashTransactions,
+      expenseCategories,
+      payrollRecords,
+      recipes,
+      ingredients,
+      products,
+      stockOpnames,
+      stockOpnameItems,
+      purchaseOrders,
+      cashAccounts,
+    });
+
+    const alloc = computeOwnerProfitAllocation({
+      netProfit: summary.netProfit,
+      cashTransactions: periodCashTxs,
+      cashAccounts,
+      expenseCategories,
+      ownerPercent: pctCfg.ownerPercent,
+      reservePercent: pctCfg.reservePercent,
+      investorPercent: pctCfg.investorPercent,
+    });
+
+    return {
+      period,
+      status: closedRec ? "CLOSED" : "OPEN",
+      closedAt: closedRec?.closedAt || null,
+      closedBy: closedRec?.closedBy || null,
+      notes: closedRec?.notes || null,
+      netSales: Math.round(summary.netSales || summary.recognizedRevenue || 0),
+      netProfit: alloc.netProfit,
+      ownerSharePercent: alloc.ownerSharePercent,
+      reserveSharePercent: alloc.reserveSharePercent,
+      investorSharePercent: alloc.investorSharePercent,
+      ownerShareAmount: alloc.ownerShareAmount,
+      ownerPriveTotal: alloc.ownerPriveTotal,
+      ownerRemainingEntitlement: alloc.ownerRemainingEntitlement,
+      reserveShareAmount: alloc.reserveShareAmount,
+      savingsDepositTotal: alloc.netSavingsAllocation,
+      investorShareAmount: alloc.investorShareAmount,
+      investorPaidTotal: alloc.investorPaidTotal,
+      investorRemainingEntitlement: alloc.investorRemainingEntitlement,
+      capexExpense: alloc.capexExpense,
+      capitalInjectedTotal,
+    };
+  });
+
+  // Ledger kronologis Prive, Setoran Modal & Bagi Hasil Investor
+  const accountNameMap = new Map<string, string>();
+  for (const acc of cashAccounts) {
+    accountNameMap.set(acc.id, acc.name);
+  }
+
+  const equityTxs = cashTransactions
+    .filter(
+      (t) =>
+        isOwnerPriveCashTransaction(t) ||
+        isOwnerCapitalInjectionCashTransaction(t) ||
+        isInvestorDistributionCashTransaction(t)
+    )
+    .slice()
+    .sort((a, b) => {
+      const ta = new Date(a.date).getTime();
+      const tb = new Date(b.date).getTime();
+      const safeA = Number.isNaN(ta) ? 0 : ta;
+      const safeB = Number.isNaN(tb) ? 0 : tb;
+      if (safeA !== safeB) return safeA - safeB;
+      return String(a.id).localeCompare(String(b.id));
+    });
+
+  let runningCapitalInvested = Math.max(0, Math.round(Number(initialCapital) || 0));
+  let runningReturned = 0;
+
+  const chronoLedger: OwnerEquityLedgerRow[] = equityTxs.map((t) => {
+    const amt = Math.max(0, Math.round(Number(t.amount) || 0));
+    const isCapitalIn = isOwnerCapitalInjectionCashTransaction(t);
+    const isInvestor = !isCapitalIn && isInvestorDistributionCashTransaction(t);
+    const type: OwnerEquityLedgerType = isCapitalIn
+      ? "CAPITAL_IN"
+      : isInvestor
+        ? "INVESTOR"
+        : "PRIVE";
+    const typeLabel =
+      type === "CAPITAL_IN"
+        ? "Setoran Modal"
+        : type === "INVESTOR"
+          ? "Bagi Hasil Investor"
+          : "Prive Owner";
+
+    if (type === "CAPITAL_IN") {
+      runningCapitalInvested += amt;
+    } else {
+      runningReturned += amt;
+    }
+
+    const runningRoiPercent =
+      runningCapitalInvested > 0
+        ? Math.round((runningReturned / runningCapitalInvested) * 1000) / 10
+        : 0;
+
+    return {
+      id: t.id,
+      date: t.date,
+      period: extractPeriodKeySafe(t.date) || "-",
+      type,
+      typeLabel,
+      accountId: t.accountId,
+      accountName: accountNameMap.get(t.accountId) || t.accountId || "-",
+      counterparty: t.vendorName || (type === "INVESTOR" ? "Investor" : "Owner"),
+      description: t.description || typeLabel,
+      amount: amt,
+      runningCapitalInvested,
+      runningReturned,
+      runningRoiPercent,
+    };
+  });
+
+  const ledgerRows = chronoLedger.slice().reverse();
+  const roiSummary = computeOwnerRoiPayback({
+    initialCapital,
+    cashTransactions,
+  });
+
+  const totalNetProfit = monthlyRows.reduce((s, r) => s + r.netProfit, 0);
+  const totalOwnerShare = monthlyRows.reduce((s, r) => s + r.ownerShareAmount, 0);
+  const totalOwnerPrive = monthlyRows.reduce((s, r) => s + r.ownerPriveTotal, 0);
+  const totalOwnerRemaining = totalOwnerShare - totalOwnerPrive;
+  const totalReserveShare = monthlyRows.reduce((s, r) => s + r.reserveShareAmount, 0);
+  const totalInvestorShare = monthlyRows.reduce((s, r) => s + r.investorShareAmount, 0);
+  const totalInvestorPaid = monthlyRows.reduce((s, r) => s + r.investorPaidTotal, 0);
+  const totalCapex = monthlyRows.reduce((s, r) => s + r.capexExpense, 0);
+  const hasInvestorActivity =
+    pctCfg.investorPercent > 0 ||
+    totalInvestorShare > 0 ||
+    totalInvestorPaid > 0 ||
+    ledgerRows.some((r) => r.type === "INVESTOR");
+
+  return {
+    monthlyRows,
+    ledgerRows,
+    roiSummary,
+    totalNetProfit,
+    totalOwnerShare,
+    totalOwnerPrive,
+    totalOwnerRemaining,
+    totalReserveShare,
+    totalInvestorShare,
+    totalInvestorPaid,
+    totalCapex,
+    hasInvestorActivity,
   };
 }
 

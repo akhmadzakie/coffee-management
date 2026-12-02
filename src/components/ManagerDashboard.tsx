@@ -83,6 +83,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { ManagerApprovalModal } from "./ManagerApprovalModal";
+import { MyPayslipsCard } from "./common/MyPayslipsCard";
 import { ManagerApprovalRequest } from "../types";
 
 interface ManagerDashboardProps {
@@ -2215,6 +2216,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
               )}
             </div>
           </div>
+
+          {/* Riwayat Slip Gaji Saya (Manager Self-Service) */}
+          <MyPayslipsCard onNavigate={onNavigate} />
         </div>
       )}
 
