@@ -1989,6 +1989,9 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
           });
           hasLocalChanges.current = dirtyTablesRef.current.size > 0;
           setLastSyncTime(new Date());
+        } else if (res.status === 409) {
+          console.warn("Sync version conflict (409); refreshing latest state from server.");
+          void fetchFromServer(true);
         } else {
           const errData = await res.json().catch(() => ({}));
           console.error("Sync API failed:", errData);
@@ -2758,7 +2761,58 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
     setCashTransactions((prev) => [...prev, normalizedTrx]);
     writeAuditLog("CREATE", "cash_transactions", id);
     markChanged("cash_transactions");
+    tryGranularCashMutation("POST", "/api/v2/cash-transactions", { record: normalizedTrx });
     return id;
+  };
+
+  const tryGranularCashMutation = (
+    method: "POST" | "PUT" | "DELETE",
+    url: string,
+    body?: unknown
+  ) => {
+    queueMicrotask(() => {
+      if (isSyncingRef.current) return;
+      const otherDirtyTables = Array.from(dirtyTablesRef.current).filter(
+        (t) => t !== "cash_transactions" && t !== "audit_logs"
+      );
+      if (otherDirtyTables.length > 0) return;
+
+      const { sessionKey } = getAuthStorageKeys();
+      const token = localStorage.getItem(sessionKey) || deviceRef.current?.sessionId;
+      if (!token) return;
+      const sentCashVersion = dirtyVersionRef.current.get("cash_transactions") || 0;
+      isSyncingRef.current = true;
+      fetch(url, {
+        method,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      })
+        .then(async (res) => {
+          if (res.ok) {
+            const resData = await res.json().catch(() => null);
+            if (resData?.v) {
+              serverVersionRef.current = resData.v;
+            }
+            if ((dirtyVersionRef.current.get("cash_transactions") || 0) === sentCashVersion) {
+              dirtyTablesRef.current.delete("cash_transactions");
+              hasLocalChanges.current = dirtyTablesRef.current.size > 0;
+            }
+          } else {
+            dirtyTablesRef.current.add("cash_transactions");
+            hasLocalChanges.current = true;
+          }
+        })
+        .catch(() => {
+          dirtyTablesRef.current.add("cash_transactions");
+          hasLocalChanges.current = true;
+        })
+        .finally(() => {
+          isSyncingRef.current = false;
+        });
+    });
   };
 
   const updateCashTransaction = (trx: CashTransaction) => {
@@ -2782,6 +2836,9 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
     );
     writeAuditLog("UPDATE", "cash_transactions", trx.id);
     markChanged("cash_transactions");
+    tryGranularCashMutation("PUT", `/api/v2/cash-transactions/${encodeURIComponent(trx.id)}`, {
+      record: normalizedTrx,
+    });
   };
 
   const deleteCashTransaction = (id: string) => {
@@ -2820,6 +2877,7 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
     }
 
     markChanged("cash_transactions");
+    tryGranularCashMutation("DELETE", `/api/v2/cash-transactions/${encodeURIComponent(id)}`);
   };
 
   const addIngredient = (ing: Omit<Ingredient, "id">): string => {

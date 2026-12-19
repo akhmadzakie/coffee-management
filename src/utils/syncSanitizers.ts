@@ -2630,3 +2630,105 @@ export function enforceClosedPeriodDataLock<T>(
   );
   return [...preservedLocked, ...editableIncoming];
 }
+
+// ─── FASE 3: WINDOWED SYNC & OPTIMISTIC CONCURRENCY HELPERS ──────────────────
+
+export interface SyncWindowCutoffResult {
+  months: number | null;
+  cutoffYmd: string | null;
+}
+
+/** Menghitung batas tanggal awal (YYYY-MM-DD, WITA) untuk sinkronisasi jendela N bulan terakhir. */
+export function computeSyncWindowCutoff(
+  monthsParam: unknown,
+  now: Date = new Date()
+): SyncWindowCutoffResult {
+  if (monthsParam === undefined || monthsParam === null || monthsParam === "") {
+    return { months: null, cutoffYmd: null };
+  }
+  const str = String(monthsParam).trim().toLowerCase();
+  if (!str || str === "all") {
+    return { months: null, cutoffYmd: null };
+  }
+  const rawNum = Math.round(Number(str));
+  if (!Number.isFinite(rawNum) || rawNum <= 0) {
+    return { months: null, cutoffYmd: null };
+  }
+  const months = Math.min(60, Math.max(1, rawNum));
+  const currentPeriod = getLocalPeriodString(now, DEFAULT_STORE_TIMEZONE); // "YYYY-MM"
+  const [yStr, mStr] = currentPeriod.split("-");
+  const baseYear = Number(yStr) || now.getUTCFullYear();
+  const baseMonthIdx = (Number(mStr) || now.getUTCMonth() + 1) - 1; // 0..11
+  const totalMonths = baseYear * 12 + baseMonthIdx - (months - 1);
+  const cutoffYear = Math.floor(totalMonths / 12);
+  const cutoffMonth = (totalMonths % 12) + 1;
+  const cutoffYmd = `${String(cutoffYear).padStart(4, "0")}-${String(cutoffMonth).padStart(2, "0")}-01`;
+  return { months, cutoffYmd };
+}
+
+/** Menyaring array baris time-series agar hanya memuat data >= cutoffYmd (baris tanpa tanggal valid dipertahankan). */
+export function filterRowsBySyncWindow<T>(
+  rows: T[],
+  cutoffYmd: string | null,
+  getDate: (row: T) => unknown
+): { rows: T[]; archivedCount: number } {
+  const safeRows = Array.isArray(rows) ? rows : [];
+  if (!cutoffYmd) {
+    return { rows: safeRows, archivedCount: 0 };
+  }
+  const kept: T[] = [];
+  let archivedCount = 0;
+  for (const row of safeRows) {
+    const raw = getDate(row);
+    let ymd: string | null = null;
+    if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+        ymd = trimmed;
+      } else if (/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
+        const parsed = new Date(trimmed);
+        ymd = Number.isNaN(parsed.getTime())
+          ? trimmed.slice(0, 10)
+          : getLocalDateString(parsed, DEFAULT_STORE_TIMEZONE);
+      } else if (/^\d{4}-\d{2}$/.test(trimmed)) {
+        ymd = `${trimmed}-01`;
+      }
+    } else if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+      ymd = getLocalDateString(raw, DEFAULT_STORE_TIMEZONE);
+    }
+
+    if (!ymd || ymd >= cutoffYmd) {
+      kept.push(row);
+    } else {
+      archivedCount++;
+    }
+  }
+  return { rows: kept, archivedCount };
+}
+
+export interface SyncVersionConflictResult {
+  hasConflict: boolean;
+  expectedVersion: number | null;
+  currentVersion: number;
+}
+
+/** Mengevaluasi konflik versi optimistik saat strictConflictCheck=true dikirim bersama expectedVersion. */
+export function evaluateSyncVersionConflict(params: {
+  expectedVersion?: unknown;
+  strictConflictCheck?: unknown;
+  currentVersion: number;
+}): SyncVersionConflictResult {
+  const currentVersion = Number(params.currentVersion) || 0;
+  if (params.strictConflictCheck !== true) {
+    return { hasConflict: false, expectedVersion: null, currentVersion };
+  }
+  const expected = Number(params.expectedVersion);
+  if (!Number.isFinite(expected) || expected <= 0) {
+    return { hasConflict: false, expectedVersion: null, currentVersion };
+  }
+  return {
+    hasConflict: expected !== currentVersion,
+    expectedVersion: expected,
+    currentVersion,
+  };
+}

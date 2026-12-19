@@ -7,7 +7,9 @@
 ---
 
 ## 1. Arsitektur & File Utama
-- **Backend & API Monolith**: [`server.ts`](file:///c:/Users/User/Documents/coffee%20management/server.ts) (~7.099 baris) — Express server, auto-migrasi DDL (`ensureTables`), sanitizers, autentikasi sesi, endpoint REST API, AI Gemini, POS, & KDS.
+- **Backend Entrypoint & Modular Routes**: [`server.ts`](file:///c:/Users/User/Documents/coffee%20management/server.ts) (~115 baris) — Express entrypoint yang memuat modul-modul terpisah di folder `server/`:
+  - Core: `server/seeds.ts`, `server/dbInit.ts`, `server/sanitizers.ts`, `server/context.ts`
+  - Routes: `server/routes/auth.ts`, `server/routes/sync.ts` (termasuk `registerGenericCrudRoutes`), `server/routes/ai.ts`, `server/routes/pos.ts`, `server/routes/kds.ts`, `server/routes/googleDrive.ts`, `server/routes/admin.ts`.
 - **Database Schema (Drizzle ORM)**: [`src/db/schema.ts`](file:///c:/Users/User/Documents/coffee%20management/src/db/schema.ts) (~512 baris) & [`src/db/db.ts`](file:///c:/Users/User/Documents/coffee%20management/src/db/db.ts) (~37 baris).
 - **Global Types & Interfaces**: [`src/types.ts`](file:///c:/Users/User/Documents/coffee%20management/src/types.ts) (~818 baris).
 - **Global State & Sync Engine**: [`src/store/StoreContext.tsx`](file:///c:/Users/User/Documents/coffee%20management/src/store/StoreContext.tsx) (~3.089 baris) — Context provider, sync `/api/sync`, offline localStorage fallback, dan mutasi data.
@@ -54,70 +56,28 @@
 
 ---
 
-## 4. Backend Server (`server.ts` - 7.099 Baris)
+## 4. Backend Server (Modular di `server.ts` & `server/`)
 
-### A. Seed Data, DB Init & Sanitizers (`L1 - L1588`)
-- `initialSettings` (`L25`), `initialUsers` (`L52`), `initialIngredients` (`L127`), `initialRecipes` (`L143`), `initialProducts` (`L190`), `defaultCategories` (`L263`)
-- `ensureTables()` (`L307 - L725`) — DDL pembuatan/migrasi otomatis tabel PostgreSQL
-- `startServer()` (`L726`) & `getTable()` (`L754`)
-- **Sanitizers**: `sanitizeIngredient` (`L829`), `sanitizeRecipe` (`L839`), `sanitizeStockMovement` (`L879`), `sanitizeSalesTransaction` (`L893`), `sanitizeDailySalesRecap`, `sanitizeCashTransaction` (`L922`), `sanitizeExpenseCategory` (`L948`), `sanitizeBudget` (`L959`), `sanitizeBankReconciliation` (`L968`), `sanitizeStockOpname` (`L993`), `sanitizePayrollRecord` (`L1012`), `sanitizeCashAccount` (`L1037`), `sanitizeSettings` (`L1044`), `sanitizeUser` (`L1098`), `sanitizeEmployee` (`L1192`), `sanitizePurchaseOrder` (`L1292`), `sanitizeShift` (`L1306`), `sanitizePromotion` (`L1335`)
-- **Auth & Security Helpers**:
-  - `inMemoryState` (`L1380`)
-  - `resolveAuthUser(req)` (`L1430`)
-  - `verifyPosPin(...)` (`L1467`)
-  - `POS_MODULE_ENABLED` / `KDS_MODULE_ENABLED` (`L1568`)
+### A. Core Modules
+- [`server/seeds.ts`](file:///c:/Users/User/Documents/coffee%20management/server/seeds.ts) — `initialSettings`, `initialUsers`, `initialIngredients`, `initialRecipes`, `initialProducts`, `defaultCategories`, `initialPromotions`, `createInitialOfflineState`.
+- [`server/dbInit.ts`](file:///c:/Users/User/Documents/coffee%20management/server/dbInit.ts) — `ensureTables()` (DDL auto-migrasi PostgreSQL + `FORCE_OFFLINE_TEST_MODE=1`).
+- [`server/sanitizers.ts`](file:///c:/Users/User/Documents/coffee%20management/server/sanitizers.ts) — `getTable`, `INVENTORY_TABLE_MAP`, `parseJsonObjectSafe`, `formatRecipesForClient`, `formatClosedPeriodForClient`, `sanitizeGenericInsertPayload`, serta seluruh `sanitize*` & `ensureDefaultUsers`.
+- [`server/context.ts`](file:///c:/Users/User/Documents/coffee%20management/server/context.ts) — `createServerContext()` (`isDbConnected`, `offlineState`, `getServerDataVersion`, `bumpDataVersion`, `syncLimiter`, `pinVerifyLimiter`, `getActiveClosedPeriodSet`, `resolveAuthUser`, `requireAuth`, `requireSuperAdminAuth`, `verifyPosPin`, `rbacMiddleware`, `getDatabaseTableCounts`).
 
-### B. REST API Endpoints (`L1589 - L6985`)
-- **Health & Sync**:
-  - `GET /api/health` (`L745`)
-  - `GET /api/sync` (`L1602 - L2005`) — Load seluruh state dari DB ke klien (termasuk `snapshot` periode tutup buku & konfigurasi bagi hasil `profitShare*`)
-  - `POST /api/sync` (`L2267 - L2857`) — Simpan perubahan state dari klien ke DB (menegakkan kunci data periode tutup buku & proteksi reopen role non-Manager)
-  - `POST /api/closed-periods/verify-reopen-pin` — Verifikasi PIN Manager / Super Admin untuk membuka kembali periode tutup buku
-- **Auth, Users & Device Sessions**:
-  - `POST /api/pos/verify-pin` (`L1589`)
-  - `POST /api/login` (`L2006`)
-  - `POST /api/users/:id/unsuspend` (`L2206`)
-  - `GET /api/sessions` (`L2858`)
-  - `POST /api/sessions/heartbeat` (`L2913`)
-  - `POST /api/sessions/:id/revoke` (`L3023`)
-  - `POST /api/sessions/revoke-others` (`L3038`)
-  - `POST /api/sessions/logout` (`L3068`)
-- **Sales Import & Generic CRUD**:
-  - `POST /api/import/sales` (`L3178`)
-  - Generic Table CRUD `/api/:table` (`POST L3311`, `PUT L3328`, `DELETE L3345`)
-- **AI / Gemini Endpoints**:
-  - `generateContentWithFallback` (`L3369`)
-  - `POST /api/ai/parse-receipt` (`L3569`)
-  - `POST /api/ai/parse-natural-entry` (`L3815`)
-  - `POST /api/ai/executive-insights` (`L4006`)
-  - `POST /api/ai/ask-advisor` (`L4122`)
-  - `GET /api/ai/status` (`L6989`)
-  - `POST /api/ai/test-key` (`L7019`)
-- **POS, Order, Split, Void, Refund & Approval**:
-  - `GET /api/pos/menu` (`L4200`)
-  - `POST /api/pos/orders` (`L4328`) — Buat order / open bill / deduct stok resep
-  - `POST /api/pos/orders/:id/pay` (`L4650`)
-  - `POST /api/pos/orders/:id/split` (`L4848`)
-  - `POST /api/pos/orders/:id/void` (`L5266`)
-  - `POST /api/pos/orders/:id/refund` (`L5467`)
-  - `POST /api/pos/approvals/request` (`L5683`)
-  - `GET /api/pos/approvals/pending` (`L5741`)
-  - `GET /api/pos/approvals/:id/status` (`L5764`)
-  - `GET /api/pos/approvals/history` (`L5792`)
-  - `POST /api/pos/approvals/:id/respond` (`L5817`)
-  - `GET /api/pos/orders/active` (`L6185`)
-  - `GET /api/pos/orders/today` (`L6224`)
-  - `GET /api/pos/orders/all` (`L6268`)
-  - `GET /api/pos/orders/:id` (`L6376`)
-  - `GET /api/pos/printers` (`L6401`) & `POST /api/pos/printers` (`L6413`)
-- **Kitchen Display System (KDS)**:
-  - `GET /api/kds/tickets` (`L6493`)
-  - `POST /api/kds/items/:id/status` (`L6580`)
-  - `POST /api/kds/orders/:id/status` (`L6640`)
-- **Dashboard & Admin**:
-  - `GET /api/dashboard/summary` (`L7757`)
-  - `POST /api/admin/reset-transactions` (`L7859`)
-  - `GET /api/admin/data-inventory` (`L8110`), `GET /api/admin/data-backup` (`L8201`), `POST /api/admin/clean-data` (`L8260`) — Super Admin inventory preview, sanitized JSON snapshot backup, & atomic client data cleaning + initial setup
+### B. Domain Route Modules (`server/routes/`)
+- [`server/routes/auth.ts`](file:///c:/Users/User/Documents/coffee%20management/server/routes/auth.ts) — `POST /api/pos/verify-pin`, `POST /api/closed-periods/verify-reopen-pin`, `POST /api/login`, `POST /api/users/:id/unsuspend`, `/api/sessions/*` (`GET`, `heartbeat`, `:id/revoke`, `revoke-others`, `logout`).
+- [`server/routes/sync.ts`](file:///c:/Users/User/Documents/coffee%20management/server/routes/sync.ts) — `GET/POST /api/sync`, `POST /api/import/sales`, dan `registerGenericCrudRoutes` (`/api/:table`, dipasang paling akhir).
+- [`server/routes/ai.ts`](file:///c:/Users/User/Documents/coffee%20management/server/routes/ai.ts) — `generateContentWithFallback`, `/api/ai/parse-receipt`, `/api/ai/parse-natural-entry`, `/api/ai/executive-insights`, `/api/ai/ask-advisor`, `/api/ai/status`, `/api/ai/test-key`.
+- [`server/routes/pos.ts`](file:///c:/Users/User/Documents/coffee%20management/server/routes/pos.ts) — helper routing akun & stok POS, `/api/pos/menu`, `/api/pos/orders` (create/pay/split/void/refund/active/today/all/:id), `/api/pos/approvals/*`, `/api/pos/printers`.
+- [`server/routes/kds.ts`](file:///c:/Users/User/Documents/coffee%20management/server/routes/kds.ts) — `/api/kds/tickets`, `/api/kds/items/:id/status`, `/api/kds/orders/:id/status`.
+- [`server/routes/googleDrive.ts`](file:///c:/Users/User/Documents/coffee%20management/server/routes/googleDrive.ts) — `buildErpBackupSnapshot`, `GET /api/admin/data-backup`, seluruh `/api/admin/google-drive/*`, dan `startScheduler()` (cron 15 menit WITA).
+- [`server/routes/admin.ts`](file:///c:/Users/User/Documents/coffee%20management/server/routes/admin.ts) — `GET /api/dashboard/summary`, `POST /api/admin/reset-transactions`, `GET /api/admin/data-inventory`, `POST /api/admin/clean-data`.
+- [`server/routes/granular.ts`](file:///c:/Users/User/Documents/coffee%20management/server/routes/granular.ts) — endpoint atomik granular v2 (`POST/PUT/DELETE /api/v2/cash-transactions`, `POST /api/v2/stock-movements`, `PATCH /api/v2/payroll/:id/status`) dengan dukungan `expectedVersion` & `strictConflictCheck`.
+
+### C. Modul Modal Frontend Hasil Pemecahan (Fase 4)
+- `src/components/cashflow/CashDistributionModal.tsx` — modal Prive, Setoran Modal & Bagi Hasil (dari `CashFlow.tsx`).
+- `src/components/inventory/OpnameDetailModal.tsx` & `src/components/inventory/InventoryQuickWasteModal.tsx` — modal detail opname & quick waste (dari `Inventory.tsx`).
+- `src/components/hr/ShiftConfigModal.tsx` & `src/components/hr/AttendanceCorrectionModal.tsx` — modal konfigurasi shift & koreksi absensi (dari `HRManagement.tsx`).
 
 ---
 

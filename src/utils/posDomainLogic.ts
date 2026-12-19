@@ -19,12 +19,108 @@ export interface ResolvedIngredientUsage {
   totalQuantity: number;
 }
 
-const parseJsonArray = (val: any): any[] => {
-  if (Array.isArray(val)) return val;
+export interface RecipeItemEntry {
+  ingredientId?: string;
+  quantity?: number | string | null;
+  amount?: number | string | null;
+}
+
+export interface ProductModifierOptionLike {
+  name?: string | null;
+  quantity?: number | string | null;
+  recipe?: RecipeItemEntry[] | string | null;
+}
+
+export interface ProductModifierGroupLike {
+  options?: ProductModifierOptionLike[] | string | null;
+}
+
+export interface ProductVariantLike {
+  name?: string | null;
+  recipeId?: string | null;
+  recipe?: RecipeItemEntry[] | string | null;
+}
+
+export interface ProductLike {
+  id?: string | null;
+  name?: string | null;
+  variants?: ProductVariantLike[] | string | null;
+  modifierGroups?: ProductModifierGroupLike[] | string | null;
+}
+
+export interface RecipeLike {
+  id?: string | null;
+  menuItemId?: string | null;
+  menuName?: string | null;
+  ingredients?: RecipeItemEntry[] | string | null;
+}
+
+export interface IngredientLike {
+  id: string;
+  name?: string | null;
+  unit?: string | null;
+  category?: string | null;
+  purchaseUnit?: string | null;
+  conversionFactor?: number | string | null;
+  bulkUnit?: string | null;
+  bulkConversionFactor?: number | string | null;
+}
+
+export interface ShiftSaleLike {
+  date?: string | null;
+  createdAt?: string | null;
+  totalPrice?: number | string | null;
+  totalRevenue?: number | string | null;
+  paymentMethod?: string | null;
+  importLogId?: string | null;
+  receiptNo?: string | null;
+}
+
+export interface ShiftCashLike {
+  accountId?: string | null;
+  date?: string | null;
+  type?: string | null;
+  amount?: number | string | null;
+  description?: string | null;
+  category?: string | null;
+  referenceId?: string | null;
+  paymentMethod?: string | null;
+}
+
+export interface OrderSummaryLike {
+  status?: string | null;
+  totalAmount?: number | string | null;
+  refundAmount?: number | string | null;
+}
+
+export interface SmartTransactionDraft {
+  type?: string;
+  amount?: number;
+  description?: string;
+  category?: string;
+  accountName?: string | null;
+  vendorName?: string | null;
+  ingredientId?: string | null;
+  ingredientName?: string | null;
+  quantity?: number | string | null;
+  unit?: string | null;
+  unitMode?: "PURCHASE" | "BASE" | "PRESET" | "CUSTOM" | null;
+  conversionFactor?: number | string | null;
+  [key: string]: unknown;
+}
+
+export interface StoreLookupContext {
+  ingredients?: IngredientLike[];
+  accounts?: Array<{ id?: string; name?: string; type?: string }>;
+  categories?: Array<{ id?: string; name?: string; type?: string }>;
+}
+
+const parseJsonArray = <T = unknown>(val: unknown): T[] => {
+  if (Array.isArray(val)) return val as T[];
   if (typeof val === "string") {
     try {
       const parsed = JSON.parse(val);
-      return Array.isArray(parsed) ? parsed : [];
+      return Array.isArray(parsed) ? (parsed as T[]) : [];
     } catch {
       return [];
     }
@@ -53,11 +149,11 @@ export function resolveOrderItemIngredients(
     recipeId?: string | null;
     variantName?: string | null;
     quantity?: number | null;
-    modifiers?: any[] | string | null;
+    modifiers?: ProductModifierOptionLike[] | string | null;
   },
-  allRecipes: any[] = [],
-  allProducts: any[] = [],
-  allIngredients: any[] = []
+  allRecipes: RecipeLike[] = [],
+  allProducts: ProductLike[] = [],
+  allIngredients: IngredientLike[] = []
 ): ResolvedIngredientUsage[] {
   const rawQty =
     item.quantity === undefined || item.quantity === null
@@ -70,15 +166,15 @@ export function resolveOrderItemIngredients(
   const explicitVariantRaw = String(item.variantName || "").trim().toLowerCase();
 
   let matchedProduct = (allProducts || []).find(
-    (p: any) => String(p?.name || "").trim().toLowerCase() === menuLower
+    (p: ProductLike) => String(p?.name || "").trim().toLowerCase() === menuLower
   );
-  let matchedVariantFromMenu: any = null;
+  let matchedVariantFromMenu: ProductVariantLike | null = null;
 
   if (!matchedProduct && menuLower) {
     for (const p of allProducts || []) {
       const pName = String(p?.name || "").trim().toLowerCase();
       if (!pName) continue;
-      const pVariants = parseJsonArray(p?.variants);
+      const pVariants = parseJsonArray<ProductVariantLike>(p?.variants);
       for (const v of pVariants) {
         const vName = String(v?.name || "").trim().toLowerCase();
         if (!vName) continue;
@@ -116,18 +212,18 @@ export function resolveOrderItemIngredients(
 
   // 1. Cek resep spesifik pada Variant produk
   if (matchedProduct) {
-    const variants = parseJsonArray(matchedProduct.variants);
-    if (matchedVariantFromMenu && parseJsonArray(matchedVariantFromMenu.recipe).length > 0) {
-      baseRecipeList = parseJsonArray(matchedVariantFromMenu.recipe).map((r: any) => ({
+    const variants = parseJsonArray<ProductVariantLike>(matchedProduct.variants);
+    if (matchedVariantFromMenu && parseJsonArray<RecipeItemEntry>(matchedVariantFromMenu.recipe).length > 0) {
+      baseRecipeList = parseJsonArray<RecipeItemEntry>(matchedVariantFromMenu.recipe).map((r) => ({
         ingredientId: String(r.ingredientId),
         quantity: Number(r.quantity) || Number(r.amount) || 0,
       }));
     } else if (variants.length > 0 && variantRaw && variantRaw !== "regular") {
       const exactVar =
         matchedVariantFromMenu ||
-        variants.find((v: any) => String(v?.name || "").trim().toLowerCase() === variantRaw) ||
-        variants.find((v: any) => String(v?.name || "").trim().toLowerCase() === variantClean) ||
-        variants.find((v: any) => {
+        variants.find((v) => String(v?.name || "").trim().toLowerCase() === variantRaw) ||
+        variants.find((v) => String(v?.name || "").trim().toLowerCase() === variantClean) ||
+        variants.find((v) => {
           const vn = String(v?.name || "").trim().toLowerCase();
           return (
             (variantClean === "iced" && vn.includes("iced")) ||
@@ -137,16 +233,16 @@ export function resolveOrderItemIngredients(
           );
         });
 
-      const varRecipe = parseJsonArray(exactVar?.recipe);
+      const varRecipe = parseJsonArray<RecipeItemEntry>(exactVar?.recipe);
       if (varRecipe.length > 0) {
-        baseRecipeList = varRecipe.map((r: any) => ({
+        baseRecipeList = varRecipe.map((r) => ({
           ingredientId: String(r.ingredientId),
           quantity: Number(r.quantity) || Number(r.amount) || 0,
         }));
       } else if (exactVar?.recipeId) {
-        const linkedRec = (allRecipes || []).find((r: any) => r.id === exactVar.recipeId);
+        const linkedRec = (allRecipes || []).find((r) => r.id === exactVar.recipeId);
         if (linkedRec) {
-          baseRecipeList = parseJsonArray(linkedRec.ingredients).map((r: any) => ({
+          baseRecipeList = parseJsonArray<RecipeItemEntry>(linkedRec.ingredients).map((r) => ({
             ingredientId: String(r.ingredientId),
             quantity: Number(r.quantity) || Number(r.amount) || 0,
           }));
@@ -156,9 +252,9 @@ export function resolveOrderItemIngredients(
 
     // Jika variantName kosong/"Regular", gunakan varian pertama jika punya resep dan tabel recipes kosong
     if (baseRecipeList.length === 0 && variants.length > 0) {
-      const defaultVarRecipe = parseJsonArray(variants[0]?.recipe);
-      if (defaultVarRecipe.length > 0 && (!item.recipeId || !(allRecipes || []).some((r: any) => r.id === item.recipeId))) {
-        baseRecipeList = defaultVarRecipe.map((r: any) => ({
+      const defaultVarRecipe = parseJsonArray<RecipeItemEntry>(variants[0]?.recipe);
+      if (defaultVarRecipe.length > 0 && (!item.recipeId || !(allRecipes || []).some((r) => r.id === item.recipeId))) {
+        baseRecipeList = defaultVarRecipe.map((r) => ({
           ingredientId: String(r.ingredientId),
           quantity: Number(r.quantity) || Number(r.amount) || 0,
         }));
@@ -170,10 +266,10 @@ export function resolveOrderItemIngredients(
   if (baseRecipeList.length === 0) {
     const productNameLower = String(matchedProduct?.name || "").trim().toLowerCase();
     const matchedRec =
-      (item.recipeId ? (allRecipes || []).find((r: any) => r.id === item.recipeId) : null) ||
+      (item.recipeId ? (allRecipes || []).find((r) => r.id === item.recipeId) : null) ||
       (matchedProduct
         ? (allRecipes || []).find(
-            (r: any) =>
+            (r) =>
               r?.menuItemId === matchedProduct.id ||
               String(r?.menuName || "").trim().toLowerCase() === productNameLower ||
               String(r?.menuName || "").trim().toLowerCase() === menuLower
@@ -181,12 +277,12 @@ export function resolveOrderItemIngredients(
         : null) ||
       (menuLower
         ? (allRecipes || []).find(
-            (r: any) => String(r?.menuName || "").trim().toLowerCase() === menuLower
+            (r) => String(r?.menuName || "").trim().toLowerCase() === menuLower
           )
         : null);
 
     if (matchedRec) {
-      baseRecipeList = parseJsonArray(matchedRec.ingredients).map((r: any) => ({
+      baseRecipeList = parseJsonArray<RecipeItemEntry>(matchedRec.ingredients).map((r) => ({
         ingredientId: String(r.ingredientId),
         quantity: Number(r.quantity) || Number(r.amount) || 0,
       }));
@@ -202,11 +298,11 @@ export function resolveOrderItemIngredients(
   }
 
   // 3. Evaluasi Modifiers (Resep Modifier Group, Extra Shot, dan Substitusi Susu)
-  const modifiers = parseJsonArray(item.modifiers);
-  const modifierGroups = matchedProduct ? parseJsonArray(matchedProduct.modifierGroups) : [];
-  const allDefinedModOptions: any[] = [];
+  const modifiers = parseJsonArray<ProductModifierOptionLike>(item.modifiers);
+  const modifierGroups = matchedProduct ? parseJsonArray<ProductModifierGroupLike>(matchedProduct.modifierGroups) : [];
+  const allDefinedModOptions: ProductModifierOptionLike[] = [];
   for (const grp of modifierGroups) {
-    for (const opt of parseJsonArray(grp?.options)) {
+    for (const opt of parseJsonArray<ProductModifierOptionLike>(grp?.options)) {
       allDefinedModOptions.push(opt);
     }
   }
@@ -218,7 +314,7 @@ export function resolveOrderItemIngredients(
     const modCount = Math.max(1, Number(mod?.quantity) || 1);
 
     // Cek apakah modifier terdefinisi di ProductModifierGroup
-    const matchedOpt = allDefinedModOptions.find((opt: any) => {
+    const matchedOpt = allDefinedModOptions.find((opt) => {
       const optLower = normalizeModifierLabel(opt?.name || "");
       return (
         optLower === cleanMod ||
@@ -229,7 +325,7 @@ export function resolveOrderItemIngredients(
       );
     });
 
-    const optRecipe = parseJsonArray(matchedOpt?.recipe);
+    const optRecipe = parseJsonArray<RecipeItemEntry>(matchedOpt?.recipe);
     if (optRecipe.length > 0) {
       for (const mr of optRecipe) {
         const qty = (Number(mr.quantity) || 0) * modCount;
@@ -241,13 +337,13 @@ export function resolveOrderItemIngredients(
       // Fallback standar coffee shop: Extra Shot = +9g kopi (atau biji kopi utama pada resep)
       const beanIdFromBase = Array.from(perUnitMap.keys()).find((id) => {
         if (id.includes("bean") || id.includes("coffee") || id.includes("kopi")) return true;
-        const ing = (allIngredients || []).find((i: any) => i.id === id);
+        const ing = (allIngredients || []).find((i) => i.id === id);
         return String(ing?.category || "").toLowerCase() === "coffee" || String(ing?.name || "").toLowerCase().includes("beans");
       });
       const fallbackBean =
         beanIdFromBase ||
         (allIngredients || []).find(
-          (i: any) =>
+          (i) =>
             i.id === "ing-coffee-beans" ||
             String(i?.name || "").toLowerCase().includes("espresso") ||
             String(i?.name || "").toLowerCase().includes("beans")
@@ -270,7 +366,7 @@ export function resolveOrderItemIngredients(
     if (isAltMilk) {
       const dairyMilkId = Array.from(perUnitMap.keys()).find((id) => {
         if (id === "ing-fresh-milk" || id.includes("fresh-milk")) return true;
-        const ing = (allIngredients || []).find((i: any) => i.id === id);
+        const ing = (allIngredients || []).find((i) => i.id === id);
         const nm = String(ing?.name || "").toLowerCase();
         return nm.includes("fresh milk") || nm.includes("susu uht") || nm.includes("susu segar");
       });
@@ -286,7 +382,7 @@ export function resolveOrderItemIngredients(
             : cleanMod.includes("soy")
               ? "soy"
               : "almond";
-          const altMilkIng = (allIngredients || []).find((i: any) => {
+          const altMilkIng = (allIngredients || []).find((i) => {
             const nm = String(i?.name || "").toLowerCase();
             return nm.includes(altKeyword) && (nm.includes("milk") || nm.includes("susu") || nm.includes("oatside"));
           });
@@ -335,8 +431,8 @@ export function calculateShiftStats(
     startingCash: number;
     cashAccountId: string;
   } | null,
-  salesTransactions: any[] = [],
-  cashTransactions: any[] = []
+  salesTransactions: ShiftSaleLike[] = [],
+  cashTransactions: ShiftCashLike[] = []
 ) {
   if (!activeShift) {
     return {
@@ -455,7 +551,7 @@ export function calculateShiftStats(
  * - refundTotal menjumlah nominal yang dikembalikan pada order REFUNDED.
  * - netRevenue (Omzet Bersih) = totalRevenue - refundTotal (tidak terpotong 2x!).
  */
-export function calculateTodayOrderSummary(todayOrders: any[] = []) {
+export function calculateTodayOrderSummary(todayOrders: OrderSummaryLike[] = []) {
   let totalRevenue = 0;
   let paidCount = 0;
   let openCount = 0;
@@ -1067,7 +1163,7 @@ function unitTokenMatchesDeclaredUnit(declaredUnit: string, spokenUnit: string, 
 }
 
 export function resolveIngredientPackagingFromText(
-  ing: any,
+  ing: IngredientLike | null | undefined,
   rawUnit?: string | null,
   rawText?: string | null
 ): {
@@ -1171,12 +1267,12 @@ export function resolveIngredientPackagingFromText(
   return { unit: baseUnit, unitMode: "BASE", conversionFactor: 1 };
 }
 
-export function matchIngredientFromStore(ingredientsList: any[], text: string) {
+export function matchIngredientFromStore(ingredientsList: IngredientLike[], text: string) {
   if (!Array.isArray(ingredientsList) || ingredientsList.length === 0) return null;
   const textLower = String(text || "").toLowerCase();
 
   // Prioritaskan kecocokan nama persis terlebih dahulu
-  const exactMatch = ingredientsList.find((ing: any) => {
+  const exactMatch = ingredientsList.find((ing) => {
     const nameLower = String(ing?.name || "").trim().toLowerCase();
     return Boolean(nameLower && textLower.includes(nameLower));
   });
@@ -1187,7 +1283,7 @@ export function matchIngredientFromStore(ingredientsList: any[], text: string) {
   const isArenText = /\b(aren|ga|brownsugar|brown sugar)\b/.test(textLower);
 
   return (
-    ingredientsList.find((ing: any) => {
+    ingredientsList.find((ing) => {
       const nameLower = String(ing?.name || "").toLowerCase();
       if (!nameLower) return false;
 
@@ -1304,8 +1400,8 @@ export function matchIngredientFromStore(ingredientsList: any[], text: string) {
 }
 
 export function enrichParsedTransactionWithStore(
-  tx: any,
-  storeContext: any,
+  tx: SmartTransactionDraft,
+  storeContext: StoreLookupContext | undefined,
   fallbackText?: string
 ) {
   const ingredientsList = Array.isArray(storeContext?.ingredients)
@@ -1313,7 +1409,7 @@ export function enrichParsedTransactionWithStore(
     : [];
   const matchedIng =
     (tx.ingredientId
-      ? ingredientsList.find((i: any) => i.id === tx.ingredientId)
+      ? ingredientsList.find((i) => i.id === tx.ingredientId)
       : null) ||
     matchIngredientFromStore(
       ingredientsList,
@@ -1393,7 +1489,7 @@ function parseIndonesianMoneyValue(rawNum: string, rawSuffix?: string): number {
  * Parser kalimat bebas Bahasa Indonesia (tahan typo, singkatan chat, satuan kemasan,
  * perkalian harga satuan `@` / `per`, dan format ribuan bertitik) untuk Finance & Manager.
  */
-export function parseSmartCoffeeTextEntry(text: string, storeContext?: any) {
+export function parseSmartCoffeeTextEntry(text: string, storeContext?: StoreLookupContext) {
   const clean = String(text || "").trim();
   if (!clean) {
     return {
@@ -1410,7 +1506,7 @@ export function parseSmartCoffeeTextEntry(text: string, storeContext?: any) {
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const transactions: any[] = [];
+  const transactions: SmartTransactionDraft[] = [];
   let inheritedAccountName: string | null = null;
   let inheritedVendorName: string | null = null;
 

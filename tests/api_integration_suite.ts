@@ -608,6 +608,223 @@ async function runTests() {
       token: kasirToken,
     });
     assertEqual(afterRevoke.status, 401, "Revoked token rejected with 401");
+
+    // 8. Granular /api/v2/* atomic endpoints (Fase 3)
+    console.log("\n[8] Granular /api/v2/* atomic endpoints (Fase 3)");
+    const v2CreateOpen = await apiRequest("/api/v2/cash-transactions", {
+      method: "POST",
+      token: adminToken,
+      body: JSON.stringify({
+        record: {
+          id: "ct-v2-open-07",
+          accountId: "cash-drawer-main",
+          type: "CASH_IN",
+          date: "2026-07-10T10:00:00.000Z",
+          amount: 175000,
+          description: "Granular v2 cash in",
+        },
+      }),
+    });
+    assertEqual(v2CreateOpen.status, 200, "POST /api/v2/cash-transactions open period returns 200");
+    assertEqual(v2CreateOpen.json?.record?.amount, 175000, "v2 created cash tx amount matches");
+
+    const v2CreateClosed = await apiRequest("/api/v2/cash-transactions", {
+      method: "POST",
+      token: adminToken,
+      body: JSON.stringify({
+        record: {
+          id: "ct-v2-closed-06",
+          accountId: "cash-drawer-main",
+          type: "CASH_OUT",
+          date: "2026-06-15T10:00:00.000Z",
+          amount: 50000,
+          description: "Should be blocked",
+        },
+      }),
+    });
+    assertEqual(v2CreateClosed.status, 400, "POST /api/v2/cash-transactions closed period blocked (400)");
+
+    const v2Conflict = await apiRequest("/api/v2/cash-transactions", {
+      method: "POST",
+      token: adminToken,
+      body: JSON.stringify({
+        strictConflictCheck: true,
+        expectedVersion: 1,
+        record: {
+          id: "ct-v2-conflict",
+          accountId: "cash-drawer-main",
+          type: "CASH_IN",
+          date: "2026-07-11T10:00:00.000Z",
+          amount: 10000,
+          description: "Conflict check",
+        },
+      }),
+    });
+    assertEqual(v2Conflict.status, 409, "POST /api/v2/cash-transactions stale expectedVersion returns 409");
+
+    const v2UpdateOpen = await apiRequest("/api/v2/cash-transactions/ct-v2-open-07", {
+      method: "PUT",
+      token: adminToken,
+      body: JSON.stringify({
+        record: { amount: 225000, description: "Granular v2 updated" },
+      }),
+    });
+    assertEqual(v2UpdateOpen.status, 200, "PUT /api/v2/cash-transactions/:id returns 200");
+    assertEqual(v2UpdateOpen.json?.record?.amount, 225000, "v2 updated amount matches");
+
+    const v2MoveClosed = await apiRequest("/api/v2/cash-transactions/ct-v2-open-07", {
+      method: "PUT",
+      token: adminToken,
+      body: JSON.stringify({
+        record: { date: "2026-06-15T10:00:00.000Z" },
+      }),
+    });
+    assertEqual(v2MoveClosed.status, 400, "PUT /api/v2/cash-transactions/:id moving into closed period blocked (400)");
+
+    const v2DeleteLocked = await apiRequest("/api/v2/cash-transactions/ct-locked-06", {
+      method: "DELETE",
+      token: adminToken,
+    });
+    assertEqual(v2DeleteLocked.status, 400, "DELETE /api/v2/cash-transactions/:id on closed period blocked (400)");
+
+    const v2DeleteOpen = await apiRequest("/api/v2/cash-transactions/ct-v2-open-07", {
+      method: "DELETE",
+      token: adminToken,
+    });
+    assertEqual(v2DeleteOpen.status, 200, "DELETE /api/v2/cash-transactions/:id on open period returns 200");
+
+    // Seed ingredient + stock movement test
+    await apiRequest("/api/sync", {
+      method: "POST",
+      token: adminToken,
+      body: JSON.stringify({
+        ingredients: [
+          {
+            id: "ing-v2-test",
+            name: "V2 Test Beans",
+            unit: "gr",
+            currentStock: 500,
+            minStock: 100,
+            category: "Coffee",
+            costPerUnit: 250,
+          },
+        ],
+        payroll_records: [
+          {
+            id: "pay-v2-open-07",
+            employeeId: "emp-kasir",
+            period: "2026-07",
+            basicSalary: 2500000,
+            mealAllowance: 200000,
+            positionAllowance: 0,
+            kpiBonus: 0,
+            alphaDeduction: 0,
+            overtimePay: 0,
+            otherDeductions: 0,
+            grossPay: 2700000,
+            netPay: 2700000,
+            status: "DRAFT",
+            createdBy: "admin",
+            createdAt: "2026-07-15T10:00:00.000Z",
+          },
+        ],
+      }),
+    });
+
+    const v2StockMov = await apiRequest("/api/v2/stock-movements", {
+      method: "POST",
+      token: adminToken,
+      body: JSON.stringify({
+        movement: {
+          id: "sm-v2-01",
+          ingredientId: "ing-v2-test",
+          type: "OUT",
+          quantity: 120,
+          date: "2026-07-12T10:00:00.000Z",
+          notes: "Kalibrasi v2",
+        },
+      }),
+    });
+    assertEqual(v2StockMov.status, 200, "POST /api/v2/stock-movements returns 200");
+    assertEqual(v2StockMov.json?.ingredient?.currentStock, 380, "Ingredient stock decremented atomically (500->380)");
+
+    const v2PayApprove = await apiRequest("/api/v2/payroll/pay-v2-open-07/status", {
+      method: "PATCH",
+      token: adminToken,
+      body: JSON.stringify({ status: "APPROVED" }),
+    });
+    assertEqual(v2PayApprove.status, 200, "PATCH /api/v2/payroll/:id/status DRAFT->APPROVED returns 200");
+    const v2PayPaid = await apiRequest("/api/v2/payroll/pay-v2-open-07/status", {
+      method: "PATCH",
+      token: adminToken,
+      body: JSON.stringify({ status: "PAID", paidVia: "bank-bca-main" }),
+    });
+    assertEqual(v2PayPaid.status, 200, "PATCH /api/v2/payroll/:id/status APPROVED->PAID returns 200");
+    const v2PayImmutable = await apiRequest("/api/v2/payroll/pay-v2-open-07/status", {
+      method: "PATCH",
+      token: adminToken,
+      body: JSON.stringify({ status: "APPROVED" }),
+    });
+    assertEqual(v2PayImmutable.status, 400, "PATCH /api/v2/payroll/:id/status blocks mutating PAID payroll (400)");
+
+    // 9. Windowed Sync (?months=3) & strictConflictCheck on POST /api/sync
+    console.log("\n[9] Windowed sync (?months=3) & strict conflict check on POST /api/sync");
+    await apiRequest("/api/sync", {
+      method: "POST",
+      token: adminToken,
+      body: JSON.stringify({
+        cash_transactions: [
+          {
+            id: "ct-ancient-2024",
+            accountId: "cash-drawer-main",
+            type: "CASH_IN",
+            date: "2024-01-15T10:00:00.000Z",
+            amount: 100000,
+            description: "Old archived transaction",
+          },
+          {
+            id: "ct-current-now",
+            accountId: "cash-drawer-main",
+            type: "CASH_IN",
+            date: new Date().toISOString(),
+            amount: 300000,
+            description: "Recent transaction",
+          },
+        ],
+      }),
+    });
+
+    const windowedSync = await apiRequest("/api/sync?months=3", { token: adminToken });
+    assertEqual(windowedSync.status, 200, "GET /api/sync?months=3 returns 200");
+    assert(
+      !(windowedSync.json?.cash_transactions || []).some((x: any) => x.id === "ct-ancient-2024"),
+      "Windowed sync excludes 2024 transaction"
+    );
+    assert(
+      (windowedSync.json?.cash_transactions || []).some((x: any) => x.id === "ct-current-now"),
+      "Windowed sync retains current transaction"
+    );
+    assert(
+      Number(windowedSync.json?.syncWindow?.archivedCounts?.cash_transactions || 0) >= 1,
+      "syncWindow reports archived cash_transactions count"
+    );
+
+    const fullSync = await apiRequest("/api/sync", { token: adminToken });
+    assert(
+      (fullSync.json?.cash_transactions || []).some((x: any) => x.id === "ct-ancient-2024"),
+      "Default full sync still includes 2024 transaction"
+    );
+
+    const bulkConflict = await apiRequest("/api/sync", {
+      method: "POST",
+      token: adminToken,
+      body: JSON.stringify({
+        strictConflictCheck: true,
+        expectedVersion: 1,
+        ingredients: [],
+      }),
+    });
+    assertEqual(bulkConflict.status, 409, "POST /api/sync with strictConflictCheck and stale version returns 409");
   } catch (err) {
     console.error("Test suite error:", err);
     if (serverLogs) {

@@ -151,6 +151,9 @@ import {
   protectSuperAdminAccountsOnSync,
   protectClosedPeriodsOnSync,
   enforceClosedPeriodDataLock,
+  computeSyncWindowCutoff,
+  filterRowsBySyncWindow,
+  evaluateSyncVersionConflict,
 } from "../src/utils/syncSanitizers";
 import {
   CORE_EXPENSE_CATEGORY_IDS,
@@ -7632,6 +7635,52 @@ test("56b. evaluateBookClosingReminder menangani UPCOMING, DUE_TODAY, OVERDUE, C
   });
   assert.strictEqual(disabled.status, "DISABLED");
   assert.strictEqual(disabled.shouldShowBanner, false);
+});
+
+console.log("\n[Suite 57] Windowed Sync & Optimistic Concurrency Helpers (Fase 3)...");
+
+test("57a. computeSyncWindowCutoff & filterRowsBySyncWindow menyaring jendela bulan secara akurat", () => {
+  assert.deepStrictEqual(computeSyncWindowCutoff(undefined), { months: null, cutoffYmd: null });
+  assert.deepStrictEqual(computeSyncWindowCutoff("all"), { months: null, cutoffYmd: null });
+
+  const refDate = new Date("2026-12-19T08:00:00.000Z"); // 2026-12-19 WITA
+  assert.deepStrictEqual(computeSyncWindowCutoff(6, refDate), {
+    months: 6,
+    cutoffYmd: "2026-07-01",
+  });
+  assert.deepStrictEqual(computeSyncWindowCutoff(12, refDate), {
+    months: 12,
+    cutoffYmd: "2026-01-01",
+  });
+  assert.strictEqual(computeSyncWindowCutoff(999, refDate).months, 60);
+
+  const sample = [
+    { id: "old", date: "2025-12-31T10:00:00.000Z" },
+    { id: "edge", date: "2026-07-01" },
+    { id: "recent", date: "2026-11-15T10:00:00.000Z" },
+    { id: "invalid", date: "" },
+  ];
+  const filtered = filterRowsBySyncWindow(sample, "2026-07-01", (r) => r.date);
+  assert.strictEqual(filtered.archivedCount, 1);
+  assert.deepStrictEqual(
+    filtered.rows.map((r) => r.id),
+    ["edge", "recent", "invalid"]
+  );
+});
+
+test("57b. evaluateSyncVersionConflict hanya memblokir saat strictConflictCheck=true dan versi berbeda", () => {
+  assert.strictEqual(
+    evaluateSyncVersionConflict({ expectedVersion: 100, strictConflictCheck: false, currentVersion: 200 }).hasConflict,
+    false
+  );
+  assert.strictEqual(
+    evaluateSyncVersionConflict({ expectedVersion: 200, strictConflictCheck: true, currentVersion: 200 }).hasConflict,
+    false
+  );
+  assert.strictEqual(
+    evaluateSyncVersionConflict({ expectedVersion: 100, strictConflictCheck: true, currentVersion: 200 }).hasConflict,
+    true
+  );
 });
 
 // -------------------------------------------------------------

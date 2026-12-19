@@ -4,6 +4,8 @@ import { createPortal } from "react-dom";
 import { useStore } from "../store/StoreContext";
 import { toast } from "../context/ToastContext";
 import { ConfirmModal } from "./common/ConfirmModal";
+import { OpnameDetailModal } from "./inventory/OpnameDetailModal";
+import { InventoryQuickWasteModal } from "./inventory/InventoryQuickWasteModal";
 import { formatCurrency } from "../utils/format";
 import { getLocalDateString } from "../utils/dateUtils";
 import { CustomDatePicker } from "./common/CustomDatePicker";
@@ -6102,410 +6104,35 @@ export const Inventory: React.FC<InventoryProps> = ({ onNavigate, initialTab }) 
         }}
       />
 
-      {/* ── MODAL RINCIAN OPNAME DETAIL ───────────────────────────────────── */}
-      <AnimatePresence>
-        {selectedOpnameForView && (
-          <motion.div
-            key="opname-detail-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            className="fixed inset-0 z-50 flex justify-center items-start sm:items-center p-3 sm:p-6 bg-slate-950/60 backdrop-blur-xs overflow-y-auto"
-          >
-            <motion.div
-              key="opname-detail-card"
-              initial={{ opacity: 0, scale: 0.92, y: 15 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.92, y: 15 }}
-              transition={{ type: "spring", damping: 25, stiffness: 350 }}
-              className="my-auto bg-white w-full max-w-3xl rounded-3xl shadow-2xl border border-slate-200/90 overflow-hidden max-h-[85vh] sm:max-h-[88vh] flex flex-col"
-            >
-            <div className="p-4 sm:p-5 border-b border-slate-100 flex justify-between items-center bg-slate-50/80 shrink-0">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-brand-50 border border-brand-100 flex items-center justify-center text-brand-600 shrink-0">
-                  <ClipboardList className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-slate-900 text-sm sm:text-base">Rincian Hasil Stok Opname</h3>
-                  <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5">
-                    Audit oleh {selectedOpnameForView.createdBy} •{" "}
-                    {new Date(selectedOpnameForView.date).toLocaleDateString("id-ID", {
-                      day: "numeric",
-                      month: "long",
-                      year: "numeric",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setSelectedOpnameForView(null)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-full hover:bg-slate-200/60 transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      <OpnameDetailModal
+        opname={selectedOpnameForView}
+        stockOpnameItems={stockOpnameItems}
+        ingredients={ingredients}
+        isReadOnly={isReadOnly}
+        onClose={() => setSelectedOpnameForView(null)}
+        onDeleteDraft={handleDeleteDraft}
+        onResumeDraft={handleResumeDraft}
+      />
 
-            <div className="p-4 sm:p-5 overflow-y-auto custom-scrollbar flex-1 space-y-4">
-              {/* DESKTOP/TABLET VIEW: Structured Table */}
-              <div className="hidden sm:block overflow-x-auto border border-slate-200 rounded-2xl">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[10px]">
-                      <th className="p-3">Bahan Baku</th>
-                      <th className="p-3 text-center">Stok Sistem</th>
-                      <th className="p-3 text-center">Stok Fisik Nyata</th>
-                      <th className="p-3 text-center">Selisih</th>
-                      <th className="p-3">Keterangan</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {stockOpnameItems.filter((i) => i.opnameId === selectedOpnameForView.id).length === 0 ? (
-                      <tr>
-                        <td colSpan={5} className="p-8 text-center text-slate-400">
-                          <ClipboardList className="w-7 h-7 mx-auto mb-2 text-slate-300" />
-                          <p className="font-semibold text-xs text-slate-600">Belum ada rincian item tercatat pada sesi ini.</p>
-                          <p className="text-[11px] text-slate-400 mt-0.5">Sesi ini mungkin disimpan sebagai draf awal tanpa item.</p>
-                        </td>
-                      </tr>
-                    ) : (
-                      stockOpnameItems
-                        .filter((i) => i.opnameId === selectedOpnameForView.id)
-                        .map((item) => {
-                          const ing = ingredients.find((i) => i.id === item.ingredientId);
-                          return (
-                            <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
-                              <td className="p-3 font-bold text-slate-900">
-                                {ing ? ing.name : "Bahan Terhapus"}{" "}
-                                {ing && <span className="text-slate-400 font-normal">({ing.unit})</span>}
-                              </td>
-                              <td className="p-3 text-center font-mono text-slate-600">
-                                {item.systemStock.toLocaleString("id-ID")}
-                              </td>
-                              <td className="p-3 text-center font-mono font-bold text-slate-900">
-                                {item.physicalStock.toLocaleString("id-ID")}
-                              </td>
-                              <td className={`p-3 text-center font-mono font-bold ${
-                                item.difference < 0 ? "text-rose-600" : item.difference > 0 ? "text-emerald-600" : "text-slate-500"
-                              }`}>
-                                {item.difference > 0 ? `+${item.difference.toLocaleString("id-ID")}` : item.difference.toLocaleString("id-ID")}
-                              </td>
-                              <td className="p-3 text-slate-500">
-                                {item.notes || "-"}
-                              </td>
-                            </tr>
-                          );
-                        })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* MOBILE VIEW: Cards Feed */}
-              <div className="block sm:hidden divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden bg-white">
-                {stockOpnameItems.filter((i) => i.opnameId === selectedOpnameForView.id).length === 0 ? (
-                  <div className="p-6 text-center text-slate-400">
-                    <ClipboardList className="w-6 h-6 mx-auto mb-1.5 text-slate-300" />
-                    <p className="font-semibold text-xs text-slate-600">Belum ada rincian item tercatat.</p>
-                  </div>
-                ) : (
-                  stockOpnameItems
-                    .filter((i) => i.opnameId === selectedOpnameForView.id)
-                    .map((item) => {
-                    const ing = ingredients.find((i) => i.id === item.ingredientId);
-                    return (
-                      <div key={item.id} className="p-3.5 space-y-1.5 hover:bg-slate-50/60 transition-colors">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-slate-900 text-xs">
-                            {ing ? ing.name : "Bahan Terhapus"}
-                          </span>
-                          <span className={`font-mono text-xs font-bold ${
-                            item.difference < 0 ? "text-rose-600" : item.difference > 0 ? "text-emerald-600" : "text-slate-500"
-                          }`}>
-                            Selisih: {item.difference > 0 ? `+${item.difference.toLocaleString("id-ID")}` : item.difference.toLocaleString("id-ID")} {ing?.unit}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between text-[11px] text-slate-500">
-                          <span>Sistem: <strong className="font-mono text-slate-700">{item.systemStock.toLocaleString("id-ID")}</strong></span>
-                          <span>Fisik Nyata: <strong className="font-mono text-slate-900">{item.physicalStock.toLocaleString("id-ID")} {ing?.unit}</strong></span>
-                        </div>
-                        {item.notes && (
-                          <p className="text-[10px] text-slate-400 italic bg-slate-50 p-1.5 rounded-lg border border-slate-100">
-                            Catatan: {item.notes}
-                          </p>
-                        )}
-                      </div>
-                    );
-                  }))}
-              </div>
-            </div>
-
-            <div className="p-4 border-t border-slate-100 bg-slate-50/80 flex flex-wrap justify-between items-center gap-2 shrink-0">
-              <div>
-                {selectedOpnameForView.status === "DRAFT" && !isReadOnly && (
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteDraft(selectedOpnameForView.id)}
-                    className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold rounded-xl cursor-pointer flex items-center gap-1.5 border border-rose-200 transition-all active:scale-95"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Hapus Draf</span>
-                  </button>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                {selectedOpnameForView.status === "DRAFT" && !isReadOnly && (
-                  <button
-                    type="button"
-                    onClick={() => handleResumeDraft(selectedOpnameForView)}
-                    className="px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold rounded-xl cursor-pointer flex items-center gap-1.5 shadow-xs transition-all active:scale-95"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                    <span>Lanjutkan Draf Ini</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setSelectedOpnameForView(null)}
-                  className="px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold rounded-xl cursor-pointer transition-colors active:scale-95"
-                >
-                  Tutup
-                </button>
-              </div>
-            </div>
-          </motion.div>
-        </motion.div>
-
-      )}
-    </AnimatePresence>
-
-    {/* ── MODAL: CATAT CEPAT WASTE & SPOILAGE ─────────────────────────── */}
-    <AnimatePresence>
-      {isQuickWasteOpen && (
-        <motion.div
-          key="quick-waste-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.2 }}
-          className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex justify-center items-start sm:items-center p-3 sm:p-6 z-50 overflow-y-auto"
-        >
-          <motion.div
-            key="quick-waste-card"
-            initial={{ opacity: 0, scale: 0.92, y: 15 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.92, y: 15 }}
-            transition={{ type: "spring", damping: 25, stiffness: 350 }}
-            className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-200/90 dark:border-slate-800 my-auto max-h-[90dvh] sm:max-h-[88vh] flex flex-col"
-          >
-            <div className="shrink-0 flex justify-between items-center p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 bg-rose-50/60 dark:bg-rose-500/15">
-              <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0 border border-rose-200 shadow-2xs">
-                  <AlertTriangle className="w-5 h-5" />
-                </div>
-                <div>
-                  <h2 className="text-sm sm:text-base font-bold text-slate-900 tracking-tight">
-                    Catat Waste / Bahan Rusak
-                  </h2>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Pencatatan cepat kalibrasi, racikan salah, atau bahan kedaluwarsa.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsQuickWasteOpen(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-full transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveQuickWaste} className="flex flex-col flex-1 min-h-0 text-xs">
-              <div className="flex-1 overflow-y-auto custom-scrollbar p-4 sm:p-5 space-y-4">
-              {/* Select Ingredient */}
-              <div>
-                <label className="block font-bold text-slate-800 mb-1">
-                  Pilih Bahan Baku <span className="text-rose-500">*</span>
-                </label>
-                <CustomSelect
-                  required
-                  value={wasteIngredientId}
-                  onChange={(val) => {
-                    setWasteIngredientId(val);
-                    setWasteUnitMode("BASE");
-                  }}
-                  options={accessibleIngredients.map((ing) => ({
-                    value: ing.id,
-                    label: `${ing.name} (Stok: ${ing.currentStock.toLocaleString("id-ID")} ${ing.unit})`,
-                  }))}
-                  buttonClassName="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-medium text-base sm:text-xs text-slate-900"
-                />
-              </div>
-
-              {/* Quantity & Unit Selection */}
-              {(() => {
-                const currentIng = ingredients.find((i) => i.id === wasteIngredientId);
-                const conv = currentIng ? getIngredientUnitConversion(currentIng) : null;
-                const hasConv = conv?.hasConversion;
-
-                return (
-                  <div className="space-y-2">
-                    <div className="flex justify-between items-center">
-                      <label className="font-bold text-slate-800">
-                        Jumlah Bahan Terbuang <span className="text-rose-500">*</span>
-                      </label>
-
-                      {hasConv && (
-                        <div className="flex gap-1 p-0.5 bg-slate-100 rounded-lg text-[10px] font-bold border border-slate-200/60">
-                          <button
-                            type="button"
-                            onClick={() => setWasteUnitMode("BASE")}
-                            className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
-                              wasteUnitMode === "BASE"
-                                ? "bg-brand-600 text-white shadow-xs"
-                                : "text-slate-600 hover:text-slate-900"
-                            }`}
-                          >
-                            {currentIng?.unit} (Resep)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setWasteUnitMode("PURCHASE")}
-                            className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
-                              wasteUnitMode === "PURCHASE"
-                                ? "bg-brand-600 text-white shadow-xs"
-                                : "text-slate-600 hover:text-slate-900"
-                            }`}
-                          >
-                            {conv.purchaseUnit} (Kemasan)
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <CurrencyInput
-                        allowDecimals
-                        emptyWhenZero
-                        required
-                        value={wasteQuantity}
-                        onValueChange={(_, num) => setWasteQuantity(Math.max(0, num))}
-                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono font-bold text-base sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition-all"
-                        placeholder="0"
-                      />
-                      <span className="font-bold text-slate-700 shrink-0 text-xs px-2.5 py-2.5 bg-slate-100 rounded-xl border border-slate-200/80">
-                        {hasConv && wasteUnitMode === "PURCHASE" ? conv.purchaseUnit : currentIng?.unit || "unit"}
-                      </span>
-                    </div>
-
-                    {hasConv && wasteUnitMode === "PURCHASE" && wasteQuantity > 0 && (
-                      <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200/80 text-[11px] text-slate-600 flex justify-between items-center">
-                        <span>Konversi Satuan:</span>
-                        <span className="font-mono font-bold text-brand-700">
-                          {wasteQuantity.toLocaleString("id-ID")} {conv.purchaseUnit} = {(wasteQuantity * conv.conversionFactor).toLocaleString("id-ID")} {currentIng?.unit}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-
-              {/* Standard Reason Selection */}
-              <div>
-                <label className="block font-bold text-slate-800 mb-1.5">
-                  Alasan Terstandar <span className="text-rose-500">*</span>
-                </label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {WASTE_REASONS_DETAIL.map((r) => {
-                    const isSelected = wasteReason === r.id;
-                    return (
-                      <button
-                        type="button"
-                        key={r.id}
-                        onClick={() => setWasteReason(r.id)}
-                        className={`p-2.5 rounded-xl text-left transition-all border cursor-pointer active:scale-95 ${
-                          isSelected
-                            ? "bg-rose-50 border-rose-300 ring-2 ring-rose-500/20 text-rose-950 font-bold shadow-2xs"
-                            : "bg-slate-50 border-slate-200/80 hover:bg-slate-100 text-slate-700"
-                        }`}
-                      >
-                        <div className="font-bold text-[11px] leading-tight">{r.label}</div>
-                        <div className="text-[9px] text-slate-400 mt-0.5 truncate">{r.desc}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Estimated Loss Live Calculation */}
-              {(() => {
-                const currentIng = ingredients.find((i) => i.id === wasteIngredientId);
-                const conv = currentIng ? getIngredientUnitConversion(currentIng) : null;
-                let actualQty = Number(wasteQuantity) || 0;
-                if (wasteUnitMode === "PURCHASE" && conv?.hasConversion) {
-                  actualQty = actualQty * conv.conversionFactor;
-                }
-                const unitCost = currentIng?.costPerUnit || 0;
-                const estimatedLoss = Math.round(actualQty * unitCost);
-
-                return (
-                  <div className="p-3.5 rounded-2xl bg-rose-50/70 border border-rose-200/80 flex items-center justify-between">
-                    <div>
-                      <span className="text-xs font-bold text-rose-900 block">
-                        Taksiran Nilai Kerugian (Rp)
-                      </span>
-                      <span className="text-[10px] text-rose-700 font-mono">
-                        {actualQty.toLocaleString("id-ID")} {currentIng?.unit} &times; {formatCurrency(unitCost)}
-                      </span>
-                    </div>
-                    <span className="text-base sm:text-lg font-black font-mono text-rose-700">
-                      {formatCurrency(estimatedLoss)}
-                    </span>
-                  </div>
-                );
-              })()}
-
-              {/* Custom Note */}
-              <div>
-                <label className="block font-bold text-slate-800 mb-1">
-                  Catatan Tambahan (Opsional)
-                </label>
-                <input
-                  type="text"
-                  value={wasteCustomNote}
-                  onChange={(e) => setWasteCustomNote(e.target.value)}
-                  placeholder="e.g. Kalibrasi beans gayo pagi, susu overheat saat rush..."
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition-all"
-                />
-              </div>
-              </div>
-
-              {/* Action Buttons */}
-              <div className="shrink-0 px-4 sm:px-5 py-3.5 bg-slate-50/95 dark:bg-slate-800/80 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsQuickWasteOpen(false)}
-                  className="min-h-[44px] px-4 py-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl font-bold cursor-pointer transition-colors"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="min-h-[44px] px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold cursor-pointer shadow-xs active:scale-[0.98] transition-all flex items-center gap-1.5"
-                >
-                  <Check className="w-4 h-4" />
-                  <span>Simpan & Potong Stok</span>
-                </button>
-              </div>
-            </form>
-          </motion.div>
-        </motion.div>
-
-      )}
-    </AnimatePresence>
+      <InventoryQuickWasteModal
+        isOpen={isQuickWasteOpen}
+        onClose={() => setIsQuickWasteOpen(false)}
+        onSubmit={handleSaveQuickWaste}
+        accessibleIngredients={accessibleIngredients}
+        allIngredients={ingredients}
+        wasteIngredientId={wasteIngredientId}
+        setWasteIngredientId={setWasteIngredientId}
+        wasteQuantity={wasteQuantity}
+        setWasteQuantity={setWasteQuantity}
+        wasteUnitMode={wasteUnitMode}
+        setWasteUnitMode={setWasteUnitMode}
+        wasteReason={wasteReason}
+        setWasteReason={setWasteReason}
+        wasteCustomNote={wasteCustomNote}
+        setWasteCustomNote={setWasteCustomNote}
+        wasteReasons={WASTE_REASONS_DETAIL}
+        getUnitConversion={getIngredientUnitConversion}
+      />
 
       {/* ── MODAL: ATUR KATEGORI BAHAN BAKU & OLAHAN ──────────────────────── */}
       {typeof document !== "undefined" &&

@@ -1193,7 +1193,7 @@ export function resolveBankStatementType(
 
 /** Mencocokkan baris CSV mutasi rekening koran dengan transaksi buku kas secara 1-ke-1 agar nominal kembar tidak dobel cocok ke 1 transaksi. */
 export function matchBankStatementLines(
-  rawLines: any[],
+  rawLines: Array<Record<string, unknown>>,
   systemTransactions: CashTransaction[],
   reconciliationId: string,
   idFactory: () => string,
@@ -1205,7 +1205,7 @@ export function matchBankStatementLines(
     const date = String(line?.date || line?.tanggal || nowIso);
     const numericAmount = parseBankStatementAmount(line?.amount ?? line?.jumlah ?? "0");
     const desc = String(line?.description || line?.deskripsi || line?.keterangan || "");
-    const rawType = line?.type ?? line?.tipe ?? "";
+    const rawType = String(line?.type ?? line?.tipe ?? "");
     const transactionType = resolveBankStatementType(rawType, numericAmount);
     const absAmount = Math.abs(numericAmount);
 
@@ -1758,14 +1758,23 @@ export function isSalesCashTransaction(
   );
 }
 
+export interface SaleAmountLike {
+  totalPrice?: number | string | null;
+  finalAmount?: number | string | null;
+  totalAmount?: number | string | null;
+  total?: number | string | null;
+  subtotal?: number | string | null;
+}
+
 /** Mengambil nominal transaksi penjualan secara aman dari field kanonik totalPrice (plus fallback). */
-export function getSaleTransactionAmount(s: SalesTransaction | Record<string, any>): number {
+export function getSaleTransactionAmount(s: SalesTransaction | SaleAmountLike): number {
+  const rec = s as SaleAmountLike;
   const val =
-    (s as any).totalPrice ??
-    (s as any).finalAmount ??
-    (s as any).totalAmount ??
-    (s as any).total ??
-    (s as any).subtotal ??
+    rec.totalPrice ??
+    rec.finalAmount ??
+    rec.totalAmount ??
+    rec.total ??
+    rec.subtotal ??
     0;
   const num = Number(val);
   return Number.isFinite(num) ? Math.round(num) : 0;
