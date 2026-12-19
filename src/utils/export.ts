@@ -644,7 +644,7 @@ export const exportPayrollToPDF = ({
             formatCurrency(p.positionAllowance),
             formatCurrency((p.mealAllowance || 0) + (p.transportAllowance || 0)),
             formatCurrency(p.kpiBonus + (p.targetBonus || 0)),
-            formatCurrency(p.alphaDeduction),
+            formatCurrency((p.alphaDeduction || 0) + (p.lateDeduction || 0) + (p.otherDeductions || 0)),
             formatCurrency(p.netPay),
             p.status,
           ];
@@ -653,7 +653,10 @@ export const exportPayrollToPDF = ({
 
   const totalBasic = payroll.reduce((s, p) => s + p.basicSalary, 0);
   const totalKpiBonus = payroll.reduce((s, p) => s + p.kpiBonus + (p.targetBonus || 0), 0);
-  const totalDeductions = payroll.reduce((s, p) => s + p.alphaDeduction + (p.otherDeductions || 0), 0);
+  const totalDeductions = payroll.reduce(
+    (s, p) => s + (p.alphaDeduction || 0) + (p.lateDeduction || 0) + (p.otherDeductions || 0),
+    0
+  );
   const totalNet = payroll.reduce((s, p) => s + p.netPay, 0);
 
   autoTable(doc, {

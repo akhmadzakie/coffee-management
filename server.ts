@@ -6,6 +6,7 @@ import path from "path";
 import cors from "cors";
 import { createServer as createViteServer } from "vite";
 import crypto from "crypto";
+import { gzipSync } from "zlib";
 import { db, pool } from "./src/db/db.ts";
 import * as schema from "./src/db/schema.ts";
 import { eq, ne, not, desc, like, and, or, gte, lte, sql, inArray, notInArray } from "drizzle-orm";
@@ -30,6 +31,7 @@ import {
   recoverOrphanCashAccountsAndCategories,
   isNonOperationalCashTransaction,
   normalizeProfitSharePercentages,
+  normalizeBookClosingConfig,
 } from "./src/utils/financeMetrics.ts";
 import {
   sanitizeIngredientRecord,
@@ -78,6 +80,23 @@ import {
   protectCashAccountsOnSync,
 } from "./src/utils/systemGuards.ts";
 import { sanitizePaymentAccountMapping } from "./src/utils/paymentRouting.ts";
+import {
+  DEFAULT_DRIVE_BACKUP_CONFIG,
+  type GoogleDriveBackupStoredConfig,
+  type GoogleDriveBackupHistoryEntry,
+  encryptDriveSecret,
+  decryptDriveSecret,
+  signOAuthState,
+  verifyOAuthState,
+  buildGoogleDriveOAuthUrl,
+  shouldRunScheduledDriveBackup,
+  sanitizeGoogleDriveConfigForClient,
+  exchangeCodeForDriveTokens,
+  refreshDriveAccessToken,
+  ensureDriveBackupFolder,
+  uploadBackupBufferToDrive,
+  pruneOldDriveBackups,
+} from "./src/utils/googleDriveBackup.ts";
 
 const initialSettings = {
   id: "1",
@@ -363,6 +382,11 @@ const defaultCategories = [
 let isDbConnected = false;
 
 async function ensureTables() {
+  if (process.env.FORCE_OFFLINE_TEST_MODE === "1") {
+    isDbConnected = false;
+    console.log("🧪 FORCE_OFFLINE_TEST_MODE=1: running in isolated in-memory mode.");
+    return;
+  }
   try {
     // Quick test if database is reachable (1.5s timeout)
     const client = await Promise.race([
@@ -1336,7 +1360,17 @@ async function startServer() {
     isPrivilegedRole = true,
     isSuperAdmin = false
   ) => {
-    const divTarget = parseJsonObjectSafe(st?.divisionKpiBonusTarget);
+    const existingDivObj = existingRow ? parseJsonObjectSafe(existingRow.divisionKpiBonusTarget) : {};
+    const divTarget: Record<string, any> = {
+      ...existingDivObj,
+      ...parseJsonObjectSafe(st?.divisionKpiBonusTarget),
+    };
+    // Pastikan konfigurasi/token Google Drive hanya dapat diubah melalui endpoint Super Admin khusus
+    if (existingDivObj.__googleDriveBackup !== undefined) {
+      divTarget.__googleDriveBackup = existingDivObj.__googleDriveBackup;
+    } else {
+      delete divTarget.__googleDriveBackup;
+    }
     if (st?.leaderJobdeskAllowanceRules && Array.isArray(st.leaderJobdeskAllowanceRules)) {
       divTarget.__leaderAllowanceRules = st.leaderJobdeskAllowanceRules;
     }
@@ -1370,10 +1404,11 @@ async function startServer() {
       divTarget.__defaultOverheadPercent = Number(st.defaultOverheadPercent);
     }
     if (
-      st?.profitShareOwnerPercent !== undefined ||
-      st?.profitShareReservePercent !== undefined ||
-      st?.profitShareInvestorPercent !== undefined ||
-      divTarget.__profitShareConfig
+      isPrivilegedRole &&
+      (st?.profitShareOwnerPercent !== undefined ||
+        st?.profitShareReservePercent !== undefined ||
+        st?.profitShareInvestorPercent !== undefined ||
+        divTarget.__profitShareConfig)
     ) {
       divTarget.__profitShareConfig =
         st?.profitShareOwnerPercent !== undefined ||
@@ -1385,13 +1420,15 @@ async function startServer() {
               investorPercent: st?.profitShareInvestorPercent,
             })
           : normalizeProfitSharePercentages(divTarget.__profitShareConfig);
+    } else if (!isPrivilegedRole && existingDivObj.__profitShareConfig !== undefined) {
+      divTarget.__profitShareConfig = existingDivObj.__profitShareConfig;
     }
 
-    const existingDivObj = existingRow ? parseJsonObjectSafe(existingRow.divisionKpiBonusTarget) : {};
     if (
-      st?.ownerInitialCapital !== undefined ||
-      divTarget.__ownerInitialCapital !== undefined ||
-      existingDivObj.__ownerInitialCapital !== undefined
+      isPrivilegedRole &&
+      (st?.ownerInitialCapital !== undefined ||
+        divTarget.__ownerInitialCapital !== undefined ||
+        existingDivObj.__ownerInitialCapital !== undefined)
     ) {
       const resolvedInitialCapital =
         st?.ownerInitialCapital !== undefined
@@ -1403,20 +1440,53 @@ async function startServer() {
               )
             );
       divTarget.__ownerInitialCapital = resolvedInitialCapital;
+    } else if (!isPrivilegedRole && existingDivObj.__ownerInitialCapital !== undefined) {
+      divTarget.__ownerInitialCapital = existingDivObj.__ownerInitialCapital;
+    }
+
+    if (
+      isPrivilegedRole &&
+      (st?.bookClosingDueDay !== undefined ||
+        st?.payrollCutoffDay !== undefined ||
+        st?.enableClosingReminder !== undefined ||
+        divTarget.__bookClosingConfig !== undefined ||
+        existingDivObj.__bookClosingConfig !== undefined)
+    ) {
+      const existingBookCfg =
+        divTarget.__bookClosingConfig || existingDivObj.__bookClosingConfig || {};
+      divTarget.__bookClosingConfig = normalizeBookClosingConfig({
+        bookClosingDueDay:
+          st?.bookClosingDueDay !== undefined
+            ? st.bookClosingDueDay
+            : existingBookCfg.bookClosingDueDay,
+        payrollCutoffDay:
+          st?.payrollCutoffDay !== undefined
+            ? st.payrollCutoffDay
+            : existingBookCfg.payrollCutoffDay,
+        enableClosingReminder:
+          st?.enableClosingReminder !== undefined
+            ? st.enableClosingReminder
+            : existingBookCfg.enableClosingReminder,
+      });
+    } else if (!isPrivilegedRole && existingDivObj.__bookClosingConfig !== undefined) {
+      divTarget.__bookClosingConfig = existingDivObj.__bookClosingConfig;
     }
 
     const existingCleaningMeta = extractCleaningMetaFromSettings(existingRow);
-    const resolvedAutoSeedDisabled =
-      st?.autoSeedDisabled !== undefined
+    const resolvedAutoSeedDisabled = isSuperAdmin
+      ? st?.autoSeedDisabled !== undefined
         ? Boolean(st.autoSeedDisabled)
-        : existingCleaningMeta.autoSeedDisabled;
+        : existingCleaningMeta.autoSeedDisabled
+      : existingCleaningMeta.autoSeedDisabled;
     if (resolvedAutoSeedDisabled) {
       divTarget.__autoSeedDisabled = true;
-    } else if (st?.autoSeedDisabled === false) {
+    } else if (isSuperAdmin && st?.autoSeedDisabled === false) {
       delete divTarget.__autoSeedDisabled;
     }
     const resolvedLastCleanedAt =
-      st?.lastCleanedAt !== undefined ? st.lastCleanedAt : existingCleaningMeta.lastCleanedAt;
+      isSuperAdmin && st?.lastCleanedAt !== undefined
+        ? st.lastCleanedAt
+        : existingCleaningMeta.lastCleanedAt;
     if (resolvedLastCleanedAt) {
       divTarget.__lastCleanedAt = String(resolvedLastCleanedAt);
     }
@@ -1436,6 +1506,7 @@ async function startServer() {
       resolvedSupervisorPin = String(incomingSupPin);
     }
 
+    const keepExisting = !isPrivilegedRole && Boolean(existingRow);
     return {
       id: "1",
       logoDataUrl: st?.logoDataUrl || null,
@@ -1450,20 +1521,30 @@ async function startServer() {
       leaderBakerTasks: Array.isArray(st?.leaderBakerTasks) ? JSON.stringify(st.leaderBakerTasks) : (st?.leaderBakerTasks || "[]"),
       managerTasks: Array.isArray(st?.managerTasks) ? JSON.stringify(st.managerTasks) : (st?.managerTasks || "[]"),
       gemini_api_key: resolvedGeminiKey,
-      taxEnabled: Boolean(st?.taxEnabled ?? false),
-      taxRate: Number(st?.taxRate ?? 10),
-      taxMode: String(st?.taxMode || "EXCLUSIVE"),
-      maxCashierDiscount: Number(st?.maxCashierDiscount ?? 10),
-      monthlyRevenueTarget: Number(st?.monthlyRevenueTarget !== undefined ? st.monthlyRevenueTarget : 150000000),
-      targetBonusAmount: Number(st?.targetBonusAmount !== undefined ? st.targetBonusAmount : 0),
+      taxEnabled: keepExisting ? Boolean(existingRow.taxEnabled ?? false) : Boolean(st?.taxEnabled ?? false),
+      taxRate: keepExisting ? Number(existingRow.taxRate ?? 10) : Number(st?.taxRate ?? 10),
+      taxMode: keepExisting ? String(existingRow.taxMode || "EXCLUSIVE") : String(st?.taxMode || "EXCLUSIVE"),
+      maxCashierDiscount: keepExisting ? Number(existingRow.maxCashierDiscount ?? 10) : Number(st?.maxCashierDiscount ?? 10),
+      monthlyRevenueTarget: keepExisting
+        ? Number(existingRow.monthlyRevenueTarget ?? 150000000)
+        : Number(st?.monthlyRevenueTarget !== undefined ? st.monthlyRevenueTarget : 150000000),
+      targetBonusAmount: keepExisting
+        ? Number(existingRow.targetBonusAmount ?? 0)
+        : Number(st?.targetBonusAmount !== undefined ? st.targetBonusAmount : 0),
       divisionKpiBonusTarget: JSON.stringify(divTarget),
-      scheduleApprovals: typeof st?.scheduleApprovals === "object" ? JSON.stringify(st.scheduleApprovals) : String(st?.scheduleApprovals || "{}"),
-      enableStoreSalesBonus: st?.enableStoreSalesBonus !== false,
-      enableLeaderAllowanceBonus: st?.enableLeaderAllowanceBonus !== false,
-      enableKpiScoreBonus: Boolean(st?.enableKpiScoreBonus),
+      scheduleApprovals: keepExisting
+        ? (typeof existingRow.scheduleApprovals === "object"
+            ? JSON.stringify(existingRow.scheduleApprovals)
+            : String(existingRow.scheduleApprovals || "{}"))
+        : (typeof st?.scheduleApprovals === "object"
+            ? JSON.stringify(st.scheduleApprovals)
+            : String(st?.scheduleApprovals || "{}")),
+      enableStoreSalesBonus: keepExisting ? existingRow.enableStoreSalesBonus !== false : st?.enableStoreSalesBonus !== false,
+      enableLeaderAllowanceBonus: keepExisting ? existingRow.enableLeaderAllowanceBonus !== false : st?.enableLeaderAllowanceBonus !== false,
+      enableKpiScoreBonus: keepExisting ? Boolean(existingRow.enableKpiScoreBonus) : Boolean(st?.enableKpiScoreBonus),
       posSupervisorPin: resolvedSupervisorPin,
-      autoDeductStockOnSale: st?.autoDeductStockOnSale === true,
-      allowNegativeStockSale: st?.allowNegativeStockSale !== false,
+      autoDeductStockOnSale: keepExisting ? existingRow.autoDeductStockOnSale === true : st?.autoDeductStockOnSale === true,
+      allowNegativeStockSale: keepExisting ? existingRow.allowNegativeStockSale !== false : st?.allowNegativeStockSale !== false,
     };
   };
 
@@ -1793,7 +1874,18 @@ async function startServer() {
             .from(schema.users)
             .where(eq(schema.users.id, session.userId))
             .limit(1);
-          if (userRows[0]) return userRows[0];
+          const foundUser = userRows[0];
+          const evalRes = evaluateSessionHeartbeat(session, foundUser, Date.now());
+          if (!evalRes.allow) {
+            if (evalRes.status === "EXPIRED") {
+              await db
+                .update(schema.deviceSessions)
+                .set({ status: "EXPIRED" })
+                .where(eq(schema.deviceSessions.id, session.id));
+            }
+            return null;
+          }
+          if (foundUser) return foundUser;
         }
       } catch { }
     }
@@ -1804,6 +1896,13 @@ async function startServer() {
       );
       if (session) {
         const u = (offlineState.users || []).find((usr: any) => usr.id === session.userId);
+        const evalRes = evaluateSessionHeartbeat(session, u, Date.now());
+        if (!evalRes.allow) {
+          if (evalRes.status === "EXPIRED") {
+            session.status = "EXPIRED";
+          }
+          return null;
+        }
         if (u) return u;
       }
     }
@@ -2153,6 +2252,14 @@ async function startServer() {
           Math.round(Number(rawDivObj.__ownerInitialCapital ?? rawSettings?.ownerInitialCapital ?? 0) || 0)
         );
         delete rawDivObj.__ownerInitialCapital;
+        const offBookClosingCfg = normalizeBookClosingConfig(
+          rawDivObj.__bookClosingConfig || {
+            bookClosingDueDay: rawSettings?.bookClosingDueDay,
+            payrollCutoffDay: rawSettings?.payrollCutoffDay,
+            enableClosingReminder: rawSettings?.enableClosingReminder,
+          }
+        );
+        delete rawDivObj.__bookClosingConfig;
         const offPaymentAccountMapping = sanitizePaymentAccountMapping(
           rawDivObj.__paymentAccountMapping || rawSettings?.paymentAccountMapping
         );
@@ -2164,6 +2271,7 @@ async function startServer() {
         });
         delete rawDivObj.__autoSeedDisabled;
         delete rawDivObj.__lastCleanedAt;
+        delete rawDivObj.__googleDriveBackup;
         return {
           ...offlineState,
           users: (offlineState.users || initialUsers).map(sanitizeUser),
@@ -2201,6 +2309,9 @@ async function startServer() {
             profitShareReservePercent: profitShareCfg.reservePercent,
             profitShareInvestorPercent: profitShareCfg.investorPercent,
             ownerInitialCapital: offOwnerInitialCapital,
+            bookClosingDueDay: offBookClosingCfg.bookClosingDueDay,
+            payrollCutoffDay: offBookClosingCfg.payrollCutoffDay,
+            enableClosingReminder: offBookClosingCfg.enableClosingReminder,
             autoSeedDisabled: offlineCleaningMeta.autoSeedDisabled,
             lastCleanedAt: offlineCleaningMeta.lastCleanedAt,
           },
@@ -2567,6 +2678,14 @@ async function startServer() {
         Math.round(Number(rawDivTarget.__ownerInitialCapital ?? rawSettings.ownerInitialCapital ?? 0) || 0)
       );
       delete rawDivTarget.__ownerInitialCapital;
+      const bookClosingCfg = normalizeBookClosingConfig(
+        rawDivTarget.__bookClosingConfig || {
+          bookClosingDueDay: rawSettings.bookClosingDueDay,
+          payrollCutoffDay: rawSettings.payrollCutoffDay,
+          enableClosingReminder: rawSettings.enableClosingReminder,
+        }
+      );
+      delete rawDivTarget.__bookClosingConfig;
 
       const cleaningMeta = extractCleaningMetaFromSettings({
         divisionKpiBonusTarget: rawDivTarget,
@@ -2575,6 +2694,7 @@ async function startServer() {
       });
       delete rawDivTarget.__autoSeedDisabled;
       delete rawDivTarget.__lastCleanedAt;
+      delete rawDivTarget.__googleDriveBackup;
 
       const formattedSettings = {
         ...rawSettings,
@@ -2600,6 +2720,9 @@ async function startServer() {
         profitShareReservePercent: profitShareCfg.reservePercent,
         profitShareInvestorPercent: profitShareCfg.investorPercent,
         ownerInitialCapital,
+        bookClosingDueDay: bookClosingCfg.bookClosingDueDay,
+        payrollCutoffDay: bookClosingCfg.payrollCutoffDay,
+        enableClosingReminder: bookClosingCfg.enableClosingReminder,
         autoSeedDisabled: cleaningMeta.autoSeedDisabled,
         lastCleanedAt: cleaningMeta.lastCleanedAt,
         monthlyRevenueTarget: Number(rawSettings.monthlyRevenueTarget ?? 150000000),
@@ -2671,15 +2794,15 @@ async function startServer() {
       }
 
       let currentUsers: any[];
-      try {
-        currentUsers = await db.select().from(schema.users);
-      } catch (dbErr) {
-        console.error("Login DB error, falling back to memory:", dbErr);
-        if (offlineState && offlineState.users) {
-          currentUsers = offlineState.users;
-        } else {
-          currentUsers = initialUsers;
+      if (isDbConnected) {
+        try {
+          currentUsers = await db.select().from(schema.users);
+        } catch (dbErr) {
+          console.error("Login DB error, falling back to memory:", dbErr);
+          currentUsers = offlineState?.users || initialUsers;
         }
+      } else {
+        currentUsers = offlineState?.users || initialUsers;
       }
 
       const targetUser = currentUsers.find(
@@ -3026,7 +3149,13 @@ async function startServer() {
           const protectedPosSales = (offlineState.sales_transactions || []).filter((st: any) =>
             String(st.importLogId || "").startsWith("POS-")
           );
-          offlineState.sales_transactions = mergeByIdPreservingExisting(sales_transactions, protectedPosSales);
+          const lockedSales = enforceClosedPeriodDataLock(
+            sales_transactions,
+            offlineState.sales_transactions || [],
+            effectiveClosedPeriods,
+            (s: any) => getLocalPeriodFromTimestamp(s?.date)
+          );
+          offlineState.sales_transactions = mergeByIdPreservingExisting(lockedSales, protectedPosSales);
         }
         if (sales_import_logs !== undefined) {
           offlineState.sales_import_logs = Array.isArray(sales_import_logs)
@@ -3074,7 +3203,15 @@ async function startServer() {
           ];
         }
         if (expense_categories !== undefined) offlineState.expense_categories = expense_categories;
-        if (budgets !== undefined) offlineState.budgets = budgets;
+        if (budgets !== undefined) {
+          const incomingBudgets = Array.isArray(budgets) ? budgets.map(sanitizeBudget) : [];
+          offlineState.budgets = enforceClosedPeriodDataLock(
+            incomingBudgets,
+            offlineState.budgets || [],
+            effectiveClosedPeriods,
+            (b: any) => String(b?.period || "")
+          );
+        }
         if (bank_reconciliations !== undefined) {
           offlineState.bank_reconciliations = Array.isArray(bank_reconciliations)
             ? bank_reconciliations.map(sanitizeBankReconciliation)
@@ -3085,15 +3222,34 @@ async function startServer() {
             ? bank_statement_lines.map(sanitizeBankStatementLine)
             : [];
         }
+        const preSyncOfflineOpnamePeriods = new Map<string, string>();
+        for (const op of offlineState.stock_opnames || []) {
+          preSyncOfflineOpnamePeriods.set(String(op.id), getLocalPeriodFromTimestamp(op?.date));
+        }
         if (stock_opnames !== undefined) {
-          offlineState.stock_opnames = Array.isArray(stock_opnames)
+          const incomingOpnames = Array.isArray(stock_opnames)
             ? stock_opnames.map(sanitizeStockOpname)
             : [];
+          offlineState.stock_opnames = enforceClosedPeriodDataLock(
+            incomingOpnames,
+            offlineState.stock_opnames || [],
+            effectiveClosedPeriods,
+            (op: any) => getLocalPeriodFromTimestamp(op?.date)
+          );
+          for (const op of offlineState.stock_opnames) {
+            preSyncOfflineOpnamePeriods.set(String(op.id), getLocalPeriodFromTimestamp(op?.date));
+          }
         }
         if (stock_opname_items !== undefined) {
-          offlineState.stock_opname_items = Array.isArray(stock_opname_items)
+          const incomingItems = Array.isArray(stock_opname_items)
             ? stock_opname_items.map(sanitizeStockOpnameItem)
             : [];
+          offlineState.stock_opname_items = enforceClosedPeriodDataLock(
+            incomingItems,
+            offlineState.stock_opname_items || [],
+            effectiveClosedPeriods,
+            (it: any) => preSyncOfflineOpnamePeriods.get(String(it?.opnameId || "")) || ""
+          );
         }
         if (device_sessions !== undefined && Array.isArray(device_sessions)) {
           const protectedActive = (offlineState.device_sessions || []).filter(
@@ -3119,7 +3275,12 @@ async function startServer() {
         if (promotions !== undefined) offlineState.promotions = promotions;
         if (suppliers !== undefined) offlineState.suppliers = suppliers;
         if (purchase_orders !== undefined && Array.isArray(purchase_orders)) {
-          offlineState.purchase_orders = purchase_orders.map(sanitizePurchaseOrder);
+          offlineState.purchase_orders = enforceClosedPeriodDataLock(
+            purchase_orders.map(sanitizePurchaseOrder),
+            offlineState.purchase_orders || [],
+            effectiveClosedPeriods,
+            (po: any) => getLocalPeriodFromTimestamp(po?.date)
+          );
         }
         if (employees !== undefined && Array.isArray(employees)) {
           offlineState.employees = employees.map(sanitizeEmployee);
@@ -3160,12 +3321,22 @@ async function startServer() {
         let existingClosedPeriods: any[] = [];
         let existingDbRecaps: any[] = [];
         let existingDbPayrolls: any[] = [];
+        let existingDbBudgets: any[] = [];
+        let existingDbPurchaseOrders: any[] = [];
+        let existingDbSalesTransactions: any[] = [];
+        let existingDbStockOpnames: any[] = [];
+        let existingDbStockOpnameItems: any[] = [];
 
         if (
           closed_periods !== undefined ||
           cash_transactions !== undefined ||
           daily_sales_recaps !== undefined ||
-          payroll_records !== undefined
+          payroll_records !== undefined ||
+          sales_transactions !== undefined ||
+          stock_opnames !== undefined ||
+          stock_opname_items !== undefined ||
+          purchase_orders !== undefined ||
+          budgets !== undefined
         ) {
           existingClosedPeriods = await tx.select().from(schema.closedPeriods);
         }
@@ -3178,6 +3349,21 @@ async function startServer() {
         }
         if (payroll_records !== undefined) {
           existingDbPayrolls = await tx.select().from(schema.payrollRecords);
+        }
+        if (budgets !== undefined) {
+          existingDbBudgets = await tx.select().from(schema.budgets);
+        }
+        if (purchase_orders !== undefined) {
+          existingDbPurchaseOrders = await tx.select().from(schema.purchaseOrders);
+        }
+        if (sales_transactions !== undefined) {
+          existingDbSalesTransactions = await tx.select().from(schema.salesTransactions);
+        }
+        if (stock_opnames !== undefined || stock_opname_items !== undefined) {
+          existingDbStockOpnames = await tx.select().from(schema.stockOpnames);
+        }
+        if (stock_opname_items !== undefined) {
+          existingDbStockOpnameItems = await tx.select().from(schema.stockOpnameItems);
         }
 
         const needPosOrdersCheck =
@@ -3215,7 +3401,9 @@ async function startServer() {
           }
         }
 
-        if (settings !== undefined && settings !== null) {
+        const hasValidCashAccounts =
+          Array.isArray(cash_accounts) && cash_accounts.length > 0;
+        if ((settings !== undefined && settings !== null) || hasValidCashAccounts) {
           const stRows = await tx.select().from(schema.settings).limit(1);
           existingSettingsRow = stRows[0] || null;
         }
@@ -3227,8 +3415,6 @@ async function startServer() {
           protectedActiveSessions = sessRows.filter((s) => s.status === "ACTIVE");
         }
 
-        const hasValidCashAccounts =
-          Array.isArray(cash_accounts) && cash_accounts.length > 0;
         const preDeleteCashTxs = hasValidCashAccounts
           ? await tx
               .select({ accountId: schema.cashTransactions.accountId })
@@ -3263,15 +3449,11 @@ async function startServer() {
         if (stock_opname_items !== undefined) {
           await tx.delete(schema.stockOpnameItems);
         }
-        if (stock_opnames !== undefined) {
-          await tx.delete(schema.stockOpnames);
-        }
+        // stock_opnames di-upsert di Phase 2 agar delta sync tidak memicu ON DELETE CASCADE ke stock_opname_items
         if (bank_statement_lines !== undefined) {
           await tx.delete(schema.bankStatementLines);
         }
-        if (bank_reconciliations !== undefined) {
-          await tx.delete(schema.bankReconciliations);
-        }
+        // bank_reconciliations di-upsert di Phase 2 agar delta sync tidak memicu ON DELETE CASCADE ke bank_statement_lines
         if (shifts !== undefined) {
           await tx.delete(schema.shifts);
         }
@@ -3328,9 +3510,7 @@ async function startServer() {
         if (contracts !== undefined) {
           await tx.delete(schema.employeeContracts);
         }
-        if (employees !== undefined) {
-          await tx.delete(schema.employees);
-        }
+        // employees di-upsert di Phase 2 agar delta sync tidak memicu ON DELETE CASCADE ke contracts/attendances/kpi_records
         if (budgets !== undefined) {
           await tx.delete(schema.budgets);
         }
@@ -3339,13 +3519,14 @@ async function startServer() {
           Array.isArray(expense_categories) && expense_categories.length > 0;
 
         let guardedExpenseCategories = hasValidExpenseCategories ? expense_categories : null;
+        let existingDbCategoriesSnapshot: any[] = [];
         if (hasValidExpenseCategories) {
-          const existingDbCategories = await tx.select().from(schema.expenseCategories);
+          existingDbCategoriesSnapshot = await tx.select().from(schema.expenseCategories);
           guardedExpenseCategories = protectCoreExpenseCategoriesOnSync(
             expense_categories,
-            existingDbCategories
+            existingDbCategoriesSnapshot
           );
-          await tx.delete(schema.expenseCategories);
+          // expense_categories di-upsert di Phase 2 agar FK cash_transactions/budgets tidak crash (23503)
         }
         const hasValidUsers = Array.isArray(users) && users.length > 0;
         if (hasValidUsers) {
@@ -3423,21 +3604,92 @@ async function startServer() {
           }
         }
         if (hasValidExpenseCategories && guardedExpenseCategories) {
-          const sortedCategories = [...guardedExpenseCategories].sort((a, b) =>
-            a.parentId && !b.parentId ? 1 : !a.parentId && b.parentId ? -1 : 0
-          );
-          if (sortedCategories.length > 0) {
-            await tx.insert(schema.expenseCategories).values(sortedCategories.map(sanitizeExpenseCategory)).onConflictDoNothing();
+          const sortedCategories = [...guardedExpenseCategories]
+            .sort((a, b) => (a.parentId && !b.parentId ? 1 : !a.parentId && b.parentId ? -1 : 0))
+            .map(sanitizeExpenseCategory);
+          const incomingCatIds = sortedCategories.map((c) => c.id);
+          for (const cat of sortedCategories) {
+            await tx
+              .insert(schema.expenseCategories)
+              .values([cat])
+              .onConflictDoUpdate({
+                target: schema.expenseCategories.id,
+                set: {
+                  name: cat.name,
+                  type: cat.type,
+                  parentId: cat.parentId,
+                  color: cat.color,
+                  icon: cat.icon,
+                  isActive: cat.isActive,
+                  sortOrder: cat.sortOrder,
+                },
+              });
+          }
+          const incomingCatIdSet = new Set(incomingCatIds);
+          const removedCatIds = existingDbCategoriesSnapshot
+            .map((c: any) => String(c.id))
+            .filter((id) => !incomingCatIdSet.has(id));
+          if (removedCatIds.length > 0) {
+            await tx
+              .update(schema.cashTransactions)
+              .set({ categoryId: null })
+              .where(inArray(schema.cashTransactions.categoryId, removedCatIds));
+            await tx
+              .update(schema.budgets)
+              .set({ categoryId: null })
+              .where(inArray(schema.budgets.categoryId, removedCatIds));
+            await tx
+              .update(schema.expenseCategories)
+              .set({ parentId: null })
+              .where(inArray(schema.expenseCategories.parentId, removedCatIds));
+            await tx
+              .delete(schema.expenseCategories)
+              .where(inArray(schema.expenseCategories.id, removedCatIds));
           }
         }
         if (budgets !== undefined) {
-          if (Array.isArray(budgets) && budgets.length > 0) {
-            await tx.insert(schema.budgets).values(budgets.map(sanitizeBudget));
+          const lockedBudgets = enforceClosedPeriodDataLock(
+            Array.isArray(budgets) ? budgets.map(sanitizeBudget) : [],
+            existingDbBudgets,
+            effectiveDbClosedPeriods,
+            (b: any) => String(b?.period || "")
+          );
+          if (lockedBudgets.length > 0) {
+            await tx.insert(schema.budgets).values(lockedBudgets);
           }
         }
         if (employees !== undefined) {
-          if (Array.isArray(employees) && employees.length > 0) {
-            await tx.insert(schema.employees).values(employees.map(sanitizeEmployee));
+          if (Array.isArray(employees)) {
+            const sanitizedEmps = employees.map(sanitizeEmployee);
+            for (const emp of sanitizedEmps) {
+              await tx
+                .insert(schema.employees)
+                .values([emp])
+                .onConflictDoUpdate({
+                  target: schema.employees.id,
+                  set: {
+                    username: emp.username,
+                    name: emp.name,
+                    position: emp.position,
+                    department: emp.department,
+                    employmentType: emp.employmentType,
+                    startDate: emp.startDate,
+                    endDate: emp.endDate,
+                    phone: emp.phone,
+                    email: emp.email,
+                    address: emp.address,
+                    status: emp.status,
+                  },
+                });
+            }
+            if (sanitizedEmps.length > 0) {
+              const empIds = sanitizedEmps.map((e) => e.id);
+              await tx
+                .delete(schema.employees)
+                .where(notInArray(schema.employees.id, empIds));
+            } else if (contracts !== undefined && attendances !== undefined && kpiRecords !== undefined) {
+              await tx.delete(schema.employees);
+            }
           }
         }
         if (dailyAttendances !== undefined) {
@@ -3506,8 +3758,14 @@ async function startServer() {
           }
         }
         if (purchase_orders !== undefined) {
-          if (Array.isArray(purchase_orders) && purchase_orders.length > 0) {
-            await tx.insert(schema.purchaseOrders).values(purchase_orders.map(sanitizePurchaseOrder));
+          const lockedPos = enforceClosedPeriodDataLock(
+            Array.isArray(purchase_orders) ? purchase_orders.map(sanitizePurchaseOrder) : [],
+            existingDbPurchaseOrders,
+            effectiveDbClosedPeriods,
+            (po: any) => getLocalPeriodFromTimestamp(po?.date)
+          );
+          if (lockedPos.length > 0) {
+            await tx.insert(schema.purchaseOrders).values(lockedPos);
           }
         }
         if (closed_periods !== undefined) {
@@ -3550,8 +3808,14 @@ async function startServer() {
           }
         }
         if (sales_transactions !== undefined) {
-          const mergedSales = mergeByIdPreservingExisting(
+          const lockedSales = enforceClosedPeriodDataLock(
             Array.isArray(sales_transactions) ? sales_transactions : [],
+            existingDbSalesTransactions,
+            effectiveDbClosedPeriods,
+            (s: any) => getLocalPeriodFromTimestamp(s?.date)
+          );
+          const mergedSales = mergeByIdPreservingExisting(
+            lockedSales,
             protectedPosSales
           );
           if (mergedSales.length > 0) {
@@ -3613,8 +3877,33 @@ async function startServer() {
           }
         }
         if (bank_reconciliations !== undefined) {
-          if (Array.isArray(bank_reconciliations) && bank_reconciliations.length > 0) {
-            await tx.insert(schema.bankReconciliations).values(bank_reconciliations.map(sanitizeBankReconciliation));
+          if (Array.isArray(bank_reconciliations)) {
+            const sanitizedRecons = bank_reconciliations.map(sanitizeBankReconciliation);
+            for (const rec of sanitizedRecons) {
+              await tx
+                .insert(schema.bankReconciliations)
+                .values([rec])
+                .onConflictDoUpdate({
+                  target: schema.bankReconciliations.id,
+                  set: {
+                    period: rec.period,
+                    bankName: rec.bankName,
+                    accountNumber: rec.accountNumber,
+                    openingBalance: rec.openingBalance,
+                    closingBalance: rec.closingBalance,
+                    status: rec.status,
+                    notes: rec.notes,
+                    createdBy: rec.createdBy,
+                  },
+                });
+            }
+            if (sanitizedRecons.length > 0) {
+              await tx
+                .delete(schema.bankReconciliations)
+                .where(notInArray(schema.bankReconciliations.id, sanitizedRecons.map((r) => r.id)));
+            } else if (bank_statement_lines !== undefined) {
+              await tx.delete(schema.bankReconciliations);
+            }
           }
         }
         if (bank_statement_lines !== undefined) {
@@ -3622,29 +3911,66 @@ async function startServer() {
             await tx.insert(schema.bankStatementLines).values(bank_statement_lines.map(sanitizeBankStatementLine));
           }
         }
+        const opnamePeriodMap = new Map<string, string>();
+        for (const op of existingDbStockOpnames) {
+          opnamePeriodMap.set(String(op.id), getLocalPeriodFromTimestamp(op?.date));
+        }
         let validOpnameIds: Set<string> | null = null;
         if (stock_opnames !== undefined) {
           if (Array.isArray(stock_opnames)) {
-            validOpnameIds = new Set(stock_opnames.map((o: any) => String(o.id)));
-            if (stock_opnames.length > 0) {
-              await tx.insert(schema.stockOpnames).values(stock_opnames.map(sanitizeStockOpname));
+            const sanitizedOpnames = stock_opnames.map(sanitizeStockOpname);
+            const lockedOpnames = enforceClosedPeriodDataLock(
+              sanitizedOpnames,
+              existingDbStockOpnames,
+              effectiveDbClosedPeriods,
+              (o: any) => getLocalPeriodFromTimestamp(o?.date)
+            );
+            validOpnameIds = new Set(lockedOpnames.map((o) => String(o.id)));
+            for (const op of lockedOpnames) {
+              opnamePeriodMap.set(String(op.id), getLocalPeriodFromTimestamp(op?.date));
+              await tx
+                .insert(schema.stockOpnames)
+                .values([op])
+                .onConflictDoUpdate({
+                  target: schema.stockOpnames.id,
+                  set: {
+                    date: op.date,
+                    status: op.status,
+                    notes: op.notes,
+                    createdBy: op.createdBy,
+                  },
+                });
+            }
+            if (lockedOpnames.length > 0) {
+              await tx
+                .delete(schema.stockOpnames)
+                .where(notInArray(schema.stockOpnames.id, lockedOpnames.map((o) => o.id)));
+            } else if (stock_opname_items !== undefined) {
+              await tx.delete(schema.stockOpnames);
             }
           }
         }
         if (stock_opname_items !== undefined) {
-          const rawItems = Array.isArray(stock_opname_items) ? stock_opname_items : [];
+          const rawItems = Array.isArray(stock_opname_items)
+            ? stock_opname_items.map(sanitizeStockOpnameItem)
+            : [];
+          const lockedItems = enforceClosedPeriodDataLock(
+            rawItems,
+            existingDbStockOpnameItems,
+            effectiveDbClosedPeriods,
+            (it: any) => opnamePeriodMap.get(String(it?.opnameId || "")) || ""
+          );
           const validItems = validOpnameIds
-            ? rawItems.filter((i: any) => validOpnameIds!.has(String(i.opnameId || "")))
-            : rawItems;
+            ? lockedItems.filter((i: any) => validOpnameIds!.has(String(i.opnameId || "")))
+            : lockedItems;
           if (validItems.length > 0) {
             await tx.execute(sql.raw("SAVEPOINT sp_stock_opname_items"));
             try {
-              await tx.insert(schema.stockOpnameItems).values(validItems.map(sanitizeStockOpnameItem));
+              await tx.insert(schema.stockOpnameItems).values(validItems);
               await tx.execute(sql.raw("RELEASE SAVEPOINT sp_stock_opname_items"));
             } catch (_insErr: any) {
               await tx.execute(sql.raw("ROLLBACK TO SAVEPOINT sp_stock_opname_items"));
-              const withoutDiff = validItems.map((i: any) => {
-                const s = sanitizeStockOpnameItem(i);
+              const withoutDiff = validItems.map((s: any) => {
                 const { difference, ...rest } = s;
                 return rest;
               });
@@ -3980,18 +4306,48 @@ async function startServer() {
 
   app.post("/api/sessions/logout", async (req, res) => {
     try {
-      const { sessionId } = req.body;
-      if (sessionId) {
-        if (!isDbConnected && offlineState) {
-          offlineState.device_sessions = (offlineState.device_sessions || []).map((s: any) =>
-            s.id === sessionId ? { ...s, status: "REVOKED" } : s,
-          );
-        } else {
-          await db
-            .update(schema.deviceSessions)
-            .set({ status: "REVOKED" })
-            .where(eq(schema.deviceSessions.id, sessionId));
+      const authHeader = req.headers["authorization"] as string | undefined;
+      const bearerToken = authHeader?.startsWith("Bearer ")
+        ? authHeader.slice(7).trim()
+        : authHeader?.split(" ")[1] || "";
+      const { sessionId } = req.body || {};
+      const targetSessionId = String(sessionId || bearerToken || "").trim();
+      if (!targetSessionId) {
+        return res.json({ success: true });
+      }
+
+      const authUser = await resolveAuthUser(req);
+      const isSelfToken = Boolean(bearerToken && bearerToken === targetSessionId);
+      if (!isSelfToken && !authUser) {
+        return res.status(401).json({ error: "Unauthorized: Sesi tidak valid untuk mencabut sesi lain." });
+      }
+
+      if (!isDbConnected && offlineState) {
+        const target = (offlineState.device_sessions || []).find((s: any) => s.id === targetSessionId);
+        if (target && !isSelfToken) {
+          if (!authUser || !canRevokeTargetSession(authUser, target)) {
+            return res.status(403).json({ error: "Forbidden: Anda tidak berhak mencabut sesi ini." });
+          }
         }
+        offlineState.device_sessions = (offlineState.device_sessions || []).map((s: any) =>
+          s.id === targetSessionId ? { ...s, status: "REVOKED" } : s,
+        );
+      } else {
+        const targetRows = await db
+          .select()
+          .from(schema.deviceSessions)
+          .where(eq(schema.deviceSessions.id, targetSessionId))
+          .limit(1);
+        const target = targetRows[0];
+        if (target && !isSelfToken) {
+          if (!authUser || !canRevokeTargetSession(authUser, target)) {
+            return res.status(403).json({ error: "Forbidden: Anda tidak berhak mencabut sesi ini." });
+          }
+        }
+        await db
+          .update(schema.deviceSessions)
+          .set({ status: "REVOKED" })
+          .where(eq(schema.deviceSessions.id, targetSessionId));
       }
       res.json({ success: true });
     } catch (err) {
@@ -4361,14 +4717,23 @@ async function startServer() {
         const tableName = req.params.table;
         const table = getTable(tableName);
         if (!table) return res.status(404).json({ error: "Table not found" });
+        const existingRows = await db
+          .select()
+          .from(table)
+          .where(eq(table.id, req.params.id))
+          .limit(1);
+        const existingRow = existingRows[0];
+        if (!existingRow) {
+          return res.status(404).json({ error: "Record not found" });
+        }
+        if (tableName === "payroll_records" && String((existingRow as any).status || "").toUpperCase() === "PAID") {
+          return res.status(400).json({
+            error: "Slip gaji berstatus PAID (lunas) terkunci dan tidak dapat diubah.",
+          });
+        }
         if (PERIOD_LOCKED_GENERIC_TABLES.has(tableName)) {
           const closedSet = await getActiveClosedPeriodSet();
-          const existingRows = await db
-            .select()
-            .from(table)
-            .where(eq(table.id, req.params.id))
-            .limit(1);
-          const existingPeriod = extractGenericRowPeriod(tableName, existingRows[0]);
+          const existingPeriod = extractGenericRowPeriod(tableName, existingRow);
           const incomingPeriod = extractGenericRowPeriod(tableName, req.body);
           const lockedPeriod =
             (existingPeriod && closedSet.has(existingPeriod) ? existingPeriod : null) ||
@@ -4379,7 +4744,14 @@ async function startServer() {
             });
           }
         }
-        await db.update(table).set(req.body).where(eq(table.id, req.params.id));
+        const { id: _ignoredId, ...rawPatch } = req.body && typeof req.body === "object" ? req.body : {};
+        const mergedSanitized = sanitizeGenericInsertPayload(tableName, {
+          ...existingRow,
+          ...rawPatch,
+          id: req.params.id,
+        });
+        const { id: _omitId, ...safeUpdateSet } = mergedSanitized || {};
+        await db.update(table).set(safeUpdateSet).where(eq(table.id, req.params.id));
         bumpDataVersion();
         res.json({ success: true });
       } catch (e) {
@@ -6291,24 +6663,30 @@ ${
       }
 
       // --- PostgreSQL DB Mode ---
-      const parentOrderList = await db.select().from(schema.orders).where(eq(schema.orders.id, parentOrderId)).limit(1);
-      if (parentOrderList.length === 0) {
-        return res.status(404).json({ error: "Order utama tidak ditemukan." });
-      }
-      const parentOrder = parentOrderList[0];
-      if (parentOrder.status !== "OPEN") {
-        return res.status(400).json({ error: `Hanya tagihan berstatus OPEN yang dapat dipecah. Status saat ini: ${parentOrder.status}` });
-      }
-
       const splitOrderId = crypto.randomUUID();
-      const splitReceiptNo = `${parentOrder.receiptNo}-S${randomSuffix}`;
+      let splitReceiptNo = "";
       let splitSubtotal = 0;
       let splitTax = 0;
       let splitTotal = 0;
       const insertedSplitItems: any[] = [];
       let evenlyFinalParentItems: any[] = [];
+      let parentOrder: any = null;
 
       await db.transaction(async (tx) => {
+        const parentOrderList = await tx
+          .select()
+          .from(schema.orders)
+          .where(eq(schema.orders.id, parentOrderId))
+          .limit(1);
+        if (parentOrderList.length === 0) {
+          throw new Error("PARENT_ORDER_NOT_FOUND");
+        }
+        parentOrder = parentOrderList[0];
+        if (parentOrder.status !== "OPEN") {
+          throw new Error(`PARENT_ORDER_NOT_OPEN:${parentOrder.status}`);
+        }
+        splitReceiptNo = `${parentOrder.receiptNo}-S${randomSuffix}`;
+
         if (splitMode === "ITEMS") {
           const parentItems = await tx.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, parentOrderId));
           for (const sIt of splitItems) {
@@ -6327,7 +6705,7 @@ ${
               recipeId: pItem.recipeId || null,
               variantName: pItem.variantName || null,
               quantity: splitQty,
-              unitPrice: Math.round(Number(pItem.unitPrice) || 0),
+              unitPrice: Math.round((Number(pItem.unitPrice) || 0)),
               subtotal: itemSubtotal,
               modifiers: pItem.modifiers || [],
               notes: pItem.notes || null,
@@ -6360,31 +6738,34 @@ ${
           }
           splitTotal = parentOrder.taxMode === "EXCLUSIVE" ? splitSubtotal + splitTax : splitSubtotal;
 
-          // Update parent totals
+          // Update parent totals atomically while still OPEN (prevents concurrent double-split)
           const remainingParentItems = await tx.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, parentOrderId));
-          if (remainingParentItems.length === 0) {
-            await tx.update(schema.orders).set({
-              status: "PAID",
-              paidAt: nowIso,
-              subtotal: 0,
-              totalAmount: 0,
-              updatedAt: nowIso,
-            }).where(eq(schema.orders.id, parentOrderId));
-          } else {
-            const newParentSubtotal = remainingParentItems.reduce((sum: number, it: any) => sum + (Number(it.subtotal) || 0), 0);
-            let newParentTax = 0;
-            if (taxRate > 0) {
-              newParentTax = parentOrder.taxMode === "INCLUSIVE"
-                ? Math.round((newParentSubtotal * taxRate) / (100 + taxRate))
-                : Math.round((newParentSubtotal * taxRate) / 100);
-            }
-            const newParentTotal = parentOrder.taxMode === "EXCLUSIVE" ? newParentSubtotal + newParentTax : newParentSubtotal;
-            await tx.update(schema.orders).set({
-              subtotal: newParentSubtotal,
-              taxAmount: newParentTax,
-              totalAmount: newParentTotal,
-              updatedAt: nowIso,
-            }).where(eq(schema.orders.id, parentOrderId));
+          const updatedParentRows = remainingParentItems.length === 0
+            ? await tx.update(schema.orders).set({
+                status: "PAID",
+                paidAt: nowIso,
+                subtotal: 0,
+                totalAmount: 0,
+                updatedAt: nowIso,
+              }).where(and(eq(schema.orders.id, parentOrderId), eq(schema.orders.status, "OPEN"))).returning({ id: schema.orders.id })
+            : await (async () => {
+                const newParentSubtotal = remainingParentItems.reduce((sum: number, it: any) => sum + (Number(it.subtotal) || 0), 0);
+                let newParentTax = 0;
+                if (taxRate > 0) {
+                  newParentTax = parentOrder.taxMode === "INCLUSIVE"
+                    ? Math.round((newParentSubtotal * taxRate) / (100 + taxRate))
+                    : Math.round((newParentSubtotal * taxRate) / 100);
+                }
+                const newParentTotal = parentOrder.taxMode === "EXCLUSIVE" ? newParentSubtotal + newParentTax : newParentSubtotal;
+                return tx.update(schema.orders).set({
+                  subtotal: newParentSubtotal,
+                  taxAmount: newParentTax,
+                  totalAmount: newParentTotal,
+                  updatedAt: nowIso,
+                }).where(and(eq(schema.orders.id, parentOrderId), eq(schema.orders.status, "OPEN"))).returning({ id: schema.orders.id });
+              })();
+          if (updatedParentRows.length === 0) {
+            throw new Error("ORDER_ALREADY_MODIFIED");
           }
         } else {
           // EVENLY split
@@ -6398,12 +6779,15 @@ ${
           splitTotal = splitCheck.splitTotal;
           splitSubtotal = splitTotal;
           const newParentTotal = splitCheck.newParentTotal;
-          await tx.update(schema.orders).set({
+          const updatedParentRows = await tx.update(schema.orders).set({
             totalAmount: newParentTotal,
             status: newParentTotal <= 0 ? "PAID" : parentOrder.status,
             paidAt: newParentTotal <= 0 ? nowIso : parentOrder.paidAt,
             updatedAt: nowIso,
-          }).where(eq(schema.orders.id, parentOrderId));
+          }).where(and(eq(schema.orders.id, parentOrderId), eq(schema.orders.status, "OPEN"))).returning({ id: schema.orders.id });
+          if (updatedParentRows.length === 0) {
+            throw new Error("ORDER_ALREADY_MODIFIED");
+          }
           if (newParentTotal <= 0) {
             evenlyFinalParentItems = await tx
               .select()
@@ -6513,6 +6897,16 @@ ${
         remainingItemsCount: remainingItems.length,
       });
     } catch (e: any) {
+      if (e?.message === "PARENT_ORDER_NOT_FOUND") {
+        return res.status(404).json({ error: "Order utama tidak ditemukan." });
+      }
+      if (typeof e?.message === "string" && e.message.startsWith("PARENT_ORDER_NOT_OPEN:")) {
+        const st = e.message.slice("PARENT_ORDER_NOT_OPEN:".length);
+        return res.status(400).json({ error: `Hanya tagihan berstatus OPEN yang dapat dipecah. Status saat ini: ${st}` });
+      }
+      if (e?.message === "ORDER_ALREADY_MODIFIED") {
+        return res.status(409).json({ error: "Tagihan sedang berubah atau sudah ditutup oleh perangkat lain. Muat ulang dan coba lagi." });
+      }
       if (e?.message === "EMPTY_SPLIT_ITEMS") {
         return res.status(400).json({ error: "Pilih minimal 1 item valid untuk dipecah." });
       }
@@ -6525,7 +6919,7 @@ ${
   });
 
   // 4. Void / Cancel Order with Manager PIN Approval
-  app.post("/api/pos/orders/:id/void", async (req, res) => {
+  app.post("/api/pos/orders/:id/void", pinVerifyLimiter, async (req, res) => {
     try {
       if (!(await requireAuth(req, res, ["SUPER_ADMIN", "MANAGER", "KASIR", "LEADER"]))) return;
       const orderId = req.params.id;
@@ -6745,7 +7139,7 @@ ${
   });
 
   // 4b. Refund Paid Order with Manager PIN Approval & Inventory Strategy
-  app.post("/api/pos/orders/:id/refund", async (req, res) => {
+  app.post("/api/pos/orders/:id/refund", pinVerifyLimiter, async (req, res) => {
     try {
       if (!(await requireAuth(req, res, ["SUPER_ADMIN", "MANAGER", "KASIR", "LEADER"]))) return;
       const orderId = req.params.id;
@@ -8554,67 +8948,490 @@ ${
     }
   });
 
+  const buildErpBackupSnapshot = async (exportedBy: string) => {
+    const tableCounts = await getDatabaseTableCounts();
+    const data: Record<string, any[]> = {};
+
+    if (!isDbConnected && offlineState) {
+      for (const item of INVENTORY_TABLE_MAP) {
+        const raw = offlineState[item.offlineKey];
+        data[item.name] = Array.isArray(raw) ? raw : raw ? [raw] : [];
+      }
+    } else {
+      const rowsList = await Promise.all(
+        INVENTORY_TABLE_MAP.map(async (item) => {
+          try {
+            const rows = await db.select().from(item.table);
+            return [item.name, rows as any[]] as const;
+          } catch {
+            return [item.name, [] as any[]] as const;
+          }
+        })
+      );
+      for (const [name, rows] of rowsList) {
+        data[name] = [...rows];
+      }
+    }
+
+    // Hapus field sensitif (PIN, hash PIN, API key, token Google Drive) dari snapshot backup
+    if (Array.isArray(data.users)) {
+      data.users = data.users.map(sanitizeUser);
+    }
+    if (Array.isArray(data.settings)) {
+      data.settings = data.settings.map((st: any) => {
+        const copy = { ...st };
+        delete copy.gemini_api_key;
+        delete copy.geminiApiKey;
+        delete copy.posSupervisorPin;
+        const divObj = parseJsonObjectSafe(copy.divisionKpiBonusTarget);
+        if (divObj.__googleDriveBackup !== undefined) {
+          delete divObj.__googleDriveBackup;
+          copy.divisionKpiBonusTarget = JSON.stringify(divObj);
+        }
+        return copy;
+      });
+    }
+
+    const settingsRow = data.settings?.[0];
+    const brandName = String(settingsRow?.brandName || "Cafe");
+    const nowIso = new Date().toISOString();
+    const localDateStamp = getLocalDateString(new Date());
+
+    return {
+      filename: `backup-erp-${localDateStamp}.json`,
+      payload: {
+        exportedAt: nowIso,
+        exportedBy,
+        brandName,
+        tableCounts,
+        data,
+      },
+    };
+  };
+
   app.get("/api/admin/data-backup", async (req, res) => {
     try {
       const requestUser = await requireSuperAdminAuth(req, res);
       if (!requestUser) return;
 
-      const tableCounts = await getDatabaseTableCounts();
-      const data: Record<string, any[]> = {};
-
-      if (!isDbConnected && offlineState) {
-        for (const item of INVENTORY_TABLE_MAP) {
-          const raw = offlineState[item.offlineKey];
-          data[item.name] = Array.isArray(raw) ? raw : raw ? [raw] : [];
-        }
-      } else {
-        const rowsList = await Promise.all(
-          INVENTORY_TABLE_MAP.map(async (item) => {
-            try {
-              const rows = await db.select().from(item.table);
-              return [item.name, rows as any[]] as const;
-            } catch {
-              return [item.name, [] as any[]] as const;
-            }
-          })
-        );
-        for (const [name, rows] of rowsList) {
-          data[name] = [...rows];
-        }
-      }
-
-      // Hapus field sensitif (PIN, hash PIN, API key) dari snapshot backup
-      if (Array.isArray(data.users)) {
-        data.users = data.users.map(sanitizeUser);
-      }
-      if (Array.isArray(data.settings)) {
-        data.settings = data.settings.map((st: any) => {
-          const copy = { ...st };
-          delete copy.gemini_api_key;
-          delete copy.geminiApiKey;
-          delete copy.posSupervisorPin;
-          return copy;
-        });
-      }
-
-      const settingsRow = data.settings?.[0];
-      const brandName = String(settingsRow?.brandName || "Cafe");
-      const nowIso = new Date().toISOString();
-      const localDateStamp = getLocalDateString(new Date());
-      const filename = `backup-erp-${localDateStamp}.json`;
-
+      const { filename, payload } = await buildErpBackupSnapshot(requestUser.username);
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-      res.json({
-        exportedAt: nowIso,
-        exportedBy: requestUser.username,
-        brandName,
-        tableCounts,
-        data,
-      });
+      res.json(payload);
     } catch (err: any) {
       console.error("Gagal membuat backup JSON:", err);
       res.status(500).json({ error: err?.message || "Gagal membuat backup JSON" });
+    }
+  });
+
+  // ─── GOOGLE DRIVE OAUTH2 AUTOMATED BACKUP (OPSI B — scope: drive.file) ──────
+  const getDriveSecretKey = () =>
+    process.env.GOOGLE_DRIVE_TOKEN_SECRET ||
+    process.env.DATABASE_URL ||
+    "julias-drive-backup-local-key";
+
+  const getRequestRedirectUri = (req: express.Request): string => {
+    const explicit = String(process.env.GOOGLE_DRIVE_REDIRECT_URI || "").trim();
+    if (explicit) return explicit;
+    const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https")
+      .split(",")[0]
+      .trim();
+    const host = String(req.headers["x-forwarded-host"] || req.get("host") || "")
+      .split(",")[0]
+      .trim();
+    return `${proto}://${host}/api/admin/google-drive/callback`;
+  };
+
+  const readStoredDriveConfig = async (): Promise<GoogleDriveBackupStoredConfig> => {
+    let rawSettingsRow: any = null;
+    if (!isDbConnected && offlineState) {
+      rawSettingsRow = offlineState.settings?.[0] || null;
+    } else {
+      const rows = await db.select().from(schema.settings).limit(1);
+      rawSettingsRow = rows[0] || null;
+    }
+    const divObj = parseJsonObjectSafe(rawSettingsRow?.divisionKpiBonusTarget);
+    const saved = divObj.__googleDriveBackup;
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      return {
+        ...DEFAULT_DRIVE_BACKUP_CONFIG,
+        ...saved,
+      };
+    }
+    return { ...DEFAULT_DRIVE_BACKUP_CONFIG };
+  };
+
+  const writeStoredDriveConfig = async (nextCfg: GoogleDriveBackupStoredConfig) => {
+    if (!isDbConnected && offlineState) {
+      const rawExisting = offlineState.settings?.[0] || initialSettings;
+      const divObj = parseJsonObjectSafe(rawExisting.divisionKpiBonusTarget);
+      divObj.__googleDriveBackup = nextCfg;
+      offlineState.settings = [
+        {
+          ...rawExisting,
+          divisionKpiBonusTarget: JSON.stringify(divObj),
+        },
+      ];
+      return;
+    }
+
+    const rows = await db.select().from(schema.settings).limit(1);
+    const existingRow = rows[0];
+    if (!existingRow) {
+      const initDiv = parseJsonObjectSafe(initialSettings.divisionKpiBonusTarget);
+      initDiv.__googleDriveBackup = nextCfg;
+      await db.insert(schema.settings).values([
+        {
+          ...sanitizeSettings(initialSettings, undefined, true, true),
+          divisionKpiBonusTarget: JSON.stringify(initDiv),
+        },
+      ]);
+      return;
+    }
+    const divObj = parseJsonObjectSafe(existingRow.divisionKpiBonusTarget);
+    divObj.__googleDriveBackup = nextCfg;
+    await db
+      .update(schema.settings)
+      .set({ divisionKpiBonusTarget: JSON.stringify(divObj) })
+      .where(eq(schema.settings.id, existingRow.id));
+  };
+
+  const resolveDriveClientCredentials = (cfg: GoogleDriveBackupStoredConfig) => {
+    const envClientId = String(process.env.GOOGLE_DRIVE_CLIENT_ID || "").trim();
+    const envClientSecret = String(process.env.GOOGLE_DRIVE_CLIENT_SECRET || "").trim();
+    if (envClientId && envClientSecret) {
+      return { clientId: envClientId, clientSecret: envClientSecret };
+    }
+    const clientId = String(cfg.clientId || "").trim();
+    const clientSecret = decryptDriveSecret(cfg.clientSecretEnc, getDriveSecretKey());
+    return { clientId, clientSecret };
+  };
+
+  let isDriveBackupInFlight = false;
+  const executeGoogleDriveBackup = async (
+    trigger: "SCHEDULED" | "MANUAL",
+    triggeredBy: string
+  ): Promise<{ ok: boolean; cfg: GoogleDriveBackupStoredConfig; error?: string }> => {
+    if (isDriveBackupInFlight) {
+      const cur = await readStoredDriveConfig();
+      return { ok: false, cfg: cur, error: "Proses backup Google Drive lain sedang berjalan." };
+    }
+    isDriveBackupInFlight = true;
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const todayWita = getLocalDateString(now, DEFAULT_STORE_TIMEZONE);
+    const currentCfg = await readStoredDriveConfig();
+
+    try {
+      const { clientId, clientSecret } = resolveDriveClientCredentials(currentCfg);
+      if (!clientId || !clientSecret) {
+        throw new Error("Client ID / Client Secret Google Drive belum dikonfigurasi.");
+      }
+      const refreshToken = decryptDriveSecret(currentCfg.refreshTokenEnc, getDriveSecretKey());
+      if (!refreshToken) {
+        throw new Error("Google Drive belum terhubung. Silakan klik 'Hubungkan Google Drive'.");
+      }
+
+      const accessToken = await refreshDriveAccessToken({
+        refreshToken,
+        clientId,
+        clientSecret,
+      });
+
+      const folderName =
+        String(currentCfg.folderName || DEFAULT_DRIVE_BACKUP_CONFIG.folderName).trim() ||
+        DEFAULT_DRIVE_BACKUP_CONFIG.folderName;
+      const folderId = await ensureDriveBackupFolder({
+        accessToken,
+        folderName,
+        existingFolderId: currentCfg.folderId,
+      });
+
+      const { payload } = await buildErpBackupSnapshot(triggeredBy);
+      const jsonBuffer = Buffer.from(JSON.stringify(payload), "utf8");
+      const gzBuffer = gzipSync(jsonBuffer);
+      const stamp = `${todayWita}-${String(now.toISOString().slice(11, 16)).replace(":", "")}`;
+      const fileName = `backup-erp-${stamp}.json.gz`;
+
+      const uploaded = await uploadBackupBufferToDrive({
+        accessToken,
+        fileName,
+        mimeType: "application/gzip",
+        folderId,
+        contentBuffer: gzBuffer,
+      });
+
+      const retentionCount = Math.min(365, Math.max(3, Math.round(Number(currentCfg.retentionDays) || 30)));
+      const deletedCount = await pruneOldDriveBackups({
+        accessToken,
+        folderId,
+        retentionCount,
+      });
+
+      const entry: GoogleDriveBackupHistoryEntry = {
+        at: nowIso,
+        status: "SUCCESS",
+        trigger,
+        fileName: uploaded.name,
+        fileUrl: uploaded.webViewLink,
+        sizeBytes: uploaded.sizeBytes,
+      };
+      const updatedCfg: GoogleDriveBackupStoredConfig = {
+        ...currentCfg,
+        folderId,
+        lastBackupAt: nowIso,
+        lastBackupDateWita: todayWita,
+        lastBackupStatus: "SUCCESS",
+        lastBackupFileName: uploaded.name,
+        lastBackupFileId: uploaded.id,
+        lastBackupFileUrl: uploaded.webViewLink || null,
+        lastBackupSizeBytes: uploaded.sizeBytes,
+        lastBackupError: null,
+        lastRetentionDeleted: deletedCount,
+        history: [entry, ...(Array.isArray(currentCfg.history) ? currentCfg.history : [])].slice(0, 10),
+      };
+      await writeStoredDriveConfig(updatedCfg);
+      return { ok: true, cfg: updatedCfg };
+    } catch (err: any) {
+      const errMsg = String(err?.message || "Gagal menjalankan backup Google Drive.");
+      const entry: GoogleDriveBackupHistoryEntry = {
+        at: nowIso,
+        status: "FAILED",
+        trigger,
+        error: errMsg,
+      };
+      const updatedCfg: GoogleDriveBackupStoredConfig = {
+        ...currentCfg,
+        lastBackupAt: nowIso,
+        lastBackupStatus: "FAILED",
+        lastBackupError: errMsg,
+        history: [entry, ...(Array.isArray(currentCfg.history) ? currentCfg.history : [])].slice(0, 10),
+      };
+      await writeStoredDriveConfig(updatedCfg);
+      return { ok: false, cfg: updatedCfg, error: errMsg };
+    } finally {
+      isDriveBackupInFlight = false;
+    }
+  };
+
+  app.get("/api/admin/google-drive/status", async (req, res) => {
+    try {
+      const requestUser = await requireSuperAdminAuth(req, res);
+      if (!requestUser) return;
+
+      const cfg = await readStoredDriveConfig();
+      res.json(
+        sanitizeGoogleDriveConfigForClient(cfg, {
+          envClientId: process.env.GOOGLE_DRIVE_CLIENT_ID,
+          envClientSecret: process.env.GOOGLE_DRIVE_CLIENT_SECRET,
+          redirectUri: getRequestRedirectUri(req),
+        })
+      );
+    } catch (err: any) {
+      console.error("Gagal membaca status Google Drive backup:", err);
+      res.status(500).json({ error: err?.message || "Gagal membaca status Google Drive." });
+    }
+  });
+
+  app.post("/api/admin/google-drive/config", async (req, res) => {
+    try {
+      const requestUser = await requireSuperAdminAuth(req, res);
+      if (!requestUser) return;
+
+      const cur = await readStoredDriveConfig();
+      const {
+        enabled,
+        scheduleHourWita,
+        retentionDays,
+        folderName,
+        clientId,
+        clientSecret,
+      } = req.body || {};
+
+      const nextCfg: GoogleDriveBackupStoredConfig = {
+        ...cur,
+        enabled: enabled !== undefined ? Boolean(enabled) : cur.enabled,
+        scheduleHourWita:
+          scheduleHourWita !== undefined
+            ? Math.min(23, Math.max(0, Math.round(Number(scheduleHourWita) || 2)))
+            : cur.scheduleHourWita,
+        retentionDays:
+          retentionDays !== undefined
+            ? Math.min(365, Math.max(3, Math.round(Number(retentionDays) || 30)))
+            : cur.retentionDays,
+        folderName:
+          typeof folderName === "string" && folderName.trim()
+            ? folderName.trim().slice(0, 80)
+            : cur.folderName,
+        clientId:
+          typeof clientId === "string" && clientId.trim()
+            ? clientId.trim()
+            : cur.clientId,
+      };
+
+      if (typeof clientSecret === "string" && clientSecret.trim() && !clientSecret.includes("••")) {
+        nextCfg.clientSecretEnc = encryptDriveSecret(clientSecret.trim(), getDriveSecretKey());
+      }
+      // Jangan aktifkan otomatis jika belum terkoneksi
+      if (!nextCfg.refreshTokenEnc) {
+        nextCfg.enabled = false;
+      }
+
+      await writeStoredDriveConfig(nextCfg);
+      res.json(
+        sanitizeGoogleDriveConfigForClient(nextCfg, {
+          envClientId: process.env.GOOGLE_DRIVE_CLIENT_ID,
+          envClientSecret: process.env.GOOGLE_DRIVE_CLIENT_SECRET,
+          redirectUri: getRequestRedirectUri(req),
+        })
+      );
+    } catch (err: any) {
+      console.error("Gagal menyimpan konfigurasi Google Drive:", err);
+      res.status(500).json({ error: err?.message || "Gagal menyimpan konfigurasi Google Drive." });
+    }
+  });
+
+  app.post("/api/admin/google-drive/auth-url", async (req, res) => {
+    try {
+      const requestUser = await requireSuperAdminAuth(req, res);
+      if (!requestUser) return;
+
+      const cur = await readStoredDriveConfig();
+      const { clientId, clientSecret } = resolveDriveClientCredentials(cur);
+      if (!clientId || !clientSecret) {
+        return res.status(400).json({
+          error: "Masukkan dan simpan Client ID serta Client Secret Google OAuth2 terlebih dahulu.",
+        });
+      }
+
+      const redirectUri = getRequestRedirectUri(req);
+      const state = signOAuthState(getDriveSecretKey());
+      const authUrl = buildGoogleDriveOAuthUrl({
+        clientId,
+        redirectUri,
+        state,
+      });
+
+      res.json({ authUrl, redirectUri });
+    } catch (err: any) {
+      console.error("Gagal membuat URL OAuth Google Drive:", err);
+      res.status(500).json({ error: err?.message || "Gagal membuat URL otorisasi Google Drive." });
+    }
+  });
+
+  app.get("/api/admin/google-drive/callback", async (req, res) => {
+    const sendPopupHtml = (ok: boolean, message: string) => {
+      const safeMsg = message.replace(/[<>&"']/g, "");
+      const payload = JSON.stringify({
+        type: "google-drive-oauth-result",
+        success: ok,
+        message: safeMsg,
+      });
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.send(`<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><title>Google Drive Backup</title>
+<style>body{font-family:system-ui,sans-serif;background:#f6f8ff;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;}
+.card{background:#fff;border:1px solid #cbd5e1;border-radius:16px;padding:28px;max-width:420px;text-align:center;box-shadow:0 8px 24px rgba(15,24,96,.08);}
+h1{font-size:18px;margin:0 0 8px;color:${ok ? "#047857" : "#be123c"};}p{font-size:13px;color:#475569;margin:0 0 18px;}
+a{display:inline-block;padding:10px 18px;background:#1b2cc0;color:#fff;text-decoration:none;border-radius:10px;font-size:13px;font-weight:700;}</style></head>
+<body><div class="card"><h1>${ok ? "Google Drive Terhubung" : "Gagal Menghubungkan"}</h1><p>${safeMsg}</p>
+<a href="/#settings" onclick="window.close();return true;">Kembali ke Pengaturan</a></div>
+<script>try{if(window.opener){window.opener.postMessage(${payload},window.location.origin);setTimeout(function(){window.close();},1200);}}catch(e){}</script></body></html>`);
+    };
+
+    try {
+      const code = String(req.query.code || "").trim();
+      const state = String(req.query.state || "").trim();
+      const oauthError = String(req.query.error || "").trim();
+
+      if (oauthError) {
+        return sendPopupHtml(false, `Otorisasi dibatalkan oleh Google: ${oauthError}`);
+      }
+      if (!code || !verifyOAuthState(state, getDriveSecretKey())) {
+        return sendPopupHtml(false, "Sesi otorisasi tidak valid atau sudah kedaluwarsa. Silakan coba lagi.");
+      }
+
+      const cur = await readStoredDriveConfig();
+      const { clientId, clientSecret } = resolveDriveClientCredentials(cur);
+      if (!clientId || !clientSecret) {
+        return sendPopupHtml(false, "Client ID / Secret Google belum tersedia di server.");
+      }
+
+      const redirectUri = getRequestRedirectUri(req);
+      const tokens = await exchangeCodeForDriveTokens({
+        code,
+        clientId,
+        clientSecret,
+        redirectUri,
+      });
+
+      const refreshToSave = tokens.refreshToken || decryptDriveSecret(cur.refreshTokenEnc, getDriveSecretKey());
+      if (!refreshToSave) {
+        return sendPopupHtml(
+          false,
+          "Google tidak mengirim Refresh Token. Coba cabut izin aplikasi lama di Akun Google lalu hubungkan kembali."
+        );
+      }
+
+      const nextCfg: GoogleDriveBackupStoredConfig = {
+        ...cur,
+        refreshTokenEnc: encryptDriveSecret(refreshToSave, getDriveSecretKey()),
+        connectedAt: new Date().toISOString(),
+        enabled: true,
+        lastBackupError: null,
+      };
+      await writeStoredDriveConfig(nextCfg);
+      return sendPopupHtml(true, "Akun Google Drive berhasil terhubung. Backup otomatis harian sudah diaktifkan.");
+    } catch (err: any) {
+      console.error("Google Drive OAuth callback error:", err);
+      return sendPopupHtml(false, err?.message || "Terjadi kesalahan saat menghubungkan Google Drive.");
+    }
+  });
+
+  app.post("/api/admin/google-drive/backup-now", async (req, res) => {
+    try {
+      const requestUser = await requireSuperAdminAuth(req, res);
+      if (!requestUser) return;
+
+      const result = await executeGoogleDriveBackup("MANUAL", requestUser.username);
+      const status = sanitizeGoogleDriveConfigForClient(result.cfg, {
+        envClientId: process.env.GOOGLE_DRIVE_CLIENT_ID,
+        envClientSecret: process.env.GOOGLE_DRIVE_CLIENT_SECRET,
+        redirectUri: getRequestRedirectUri(req),
+      });
+      if (!result.ok) {
+        return res.status(500).json({ error: result.error || "Backup gagal.", status });
+      }
+      res.json({ success: true, status });
+    } catch (err: any) {
+      console.error("Manual Google Drive backup error:", err);
+      res.status(500).json({ error: err?.message || "Gagal menjalankan backup manual." });
+    }
+  });
+
+  app.post("/api/admin/google-drive/disconnect", async (req, res) => {
+    try {
+      const requestUser = await requireSuperAdminAuth(req, res);
+      if (!requestUser) return;
+
+      const cur = await readStoredDriveConfig();
+      const nextCfg: GoogleDriveBackupStoredConfig = {
+        ...cur,
+        enabled: false,
+        refreshTokenEnc: null,
+        connectedAt: null,
+        folderId: null,
+      };
+      await writeStoredDriveConfig(nextCfg);
+      res.json(
+        sanitizeGoogleDriveConfigForClient(nextCfg, {
+          envClientId: process.env.GOOGLE_DRIVE_CLIENT_ID,
+          envClientSecret: process.env.GOOGLE_DRIVE_CLIENT_SECRET,
+          redirectUri: getRequestRedirectUri(req),
+        })
+      );
+    } catch (err: any) {
+      console.error("Disconnect Google Drive error:", err);
+      res.status(500).json({ error: err?.message || "Gagal memutuskan koneksi Google Drive." });
     }
   });
 
@@ -9043,8 +9860,11 @@ ${
     }
   });
 
-  // Vite middleware for development
-  if (process.env.NODE_ENV !== "production") {
+  // Vite middleware for development (skip during isolated HTTP API tests)
+  const isForceOfflineTest = process.env.FORCE_OFFLINE_TEST_MODE === "1";
+  if (isForceOfflineTest) {
+    // No static/Vite middleware needed for API integration tests
+  } else if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -9080,6 +9900,40 @@ ${
   app.listen(PORT, () => {
     console.log(`Server running on port ${PORT} at localhost and local network`);
   });
+
+  // Scheduler backup otomatis Google Drive harian (cek setiap 15 menit pada jam WITA)
+  if (!isForceOfflineTest) {
+    const driveBackupTimer = setInterval(() => {
+      void (async () => {
+        try {
+          if (!isDbConnected) return;
+          const cfg = await readStoredDriveConfig();
+          if (
+            shouldRunScheduledDriveBackup({
+              enabled: Boolean(cfg.enabled),
+              isConnected: Boolean(cfg.refreshTokenEnc),
+              scheduleHourWita: cfg.scheduleHourWita,
+              lastBackupDateWita: cfg.lastBackupDateWita,
+              now: new Date(),
+            })
+          ) {
+            console.log("[DriveBackup] Menjalankan backup otomatis harian ke Google Drive...");
+            const res = await executeGoogleDriveBackup("SCHEDULED", "system-scheduler");
+            if (res.ok) {
+              console.log(`[DriveBackup] Berhasil: ${res.cfg.lastBackupFileName}`);
+            } else {
+              console.error(`[DriveBackup] Gagal: ${res.error}`);
+            }
+          }
+        } catch (err) {
+          console.error("[DriveBackup] Scheduler error:", err);
+        }
+      })();
+    }, 15 * 60 * 1000);
+    if (typeof driveBackupTimer.unref === "function") {
+      driveBackupTimer.unref();
+    }
+  }
 }
 
 startServer();

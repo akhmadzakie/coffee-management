@@ -62,6 +62,7 @@ import {
 } from "lucide-react";
 import { ExportModal } from "./ExportModal";
 import { OwnerEquityHistoryTab } from "./OwnerEquityHistoryTab";
+import { BookClosingReminderBanner } from "./common/BookClosingReminderBanner";
 import { motion, AnimatePresence } from "motion/react";
 import { CustomMonthPicker } from "./common/CustomMonthPicker";
 import { CustomDatePicker } from "./common/CustomDatePicker";
@@ -109,7 +110,20 @@ const FinanceReports: React.FC = () => {
   );
 
   const [filterMode, setFilterMode] = useState<"monthly" | "range">("monthly");
-  const [period, setPeriod] = useState<string>(() => getLocalPeriodString());
+  const [period, setPeriod] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const requestedPeriod = window.sessionStorage.getItem("julias_finance_reports_period");
+        if (requestedPeriod && /^\d{4}-\d{2}$/.test(requestedPeriod)) {
+          window.sessionStorage.removeItem("julias_finance_reports_period");
+          return requestedPeriod;
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return getLocalPeriodString();
+  });
   const [rangeStartDate, setRangeStartDate] = useState<string>(() =>
     addDaysToLocalDate(getLocalDateString(), -6)
   );
@@ -140,6 +154,13 @@ const FinanceReports: React.FC = () => {
       if (requested === "owner_history") {
         window.sessionStorage.removeItem("julias_finance_reports_tab");
         setActiveTab("owner_history");
+      }
+      const requestedPeriod = window.sessionStorage.getItem("julias_finance_reports_period");
+      if (requestedPeriod && /^\d{4}-\d{2}$/.test(requestedPeriod)) {
+        window.sessionStorage.removeItem("julias_finance_reports_period");
+        setFilterMode("monthly");
+        setPeriod(requestedPeriod);
+        setActiveTab("pnl");
       }
     } catch {
       // ignore storage errors
@@ -918,6 +939,22 @@ const FinanceReports: React.FC = () => {
         </div>
       )}
 
+      {/* ── PENGINGAT TUTUP BUKU BULAN LALU ──────────────────────────────── */}
+      {canManagePeriod && (
+        <BookClosingReminderBanner
+          settings={settings}
+          closedPeriods={closedPeriods}
+          currentRole={currentUser?.role}
+          isReadOnly={isOwner}
+          activeViewingPeriod={filterMode === "monthly" ? period : undefined}
+          onReviewPreviousPeriod={(prevPeriod) => {
+            setFilterMode("monthly");
+            setPeriod(prevPeriod);
+            setActiveTab("pnl");
+          }}
+        />
+      )}
+
       {/* ── PERIOD MANAGEMENT BANNER (FINANCE / MANAGER / SUPER_ADMIN) ─── */}
       {canManagePeriod && filterMode === "range" && (
         <div className="p-4 rounded-2xl bg-brand-50/60 dark:bg-brand-500/10 border border-brand-200/80 dark:border-brand-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -957,9 +994,14 @@ const FinanceReports: React.FC = () => {
                 {isPeriodClosed ? <Lock className="w-5 h-5" /> : <Unlock className="w-5 h-5" />}
               </div>
               <div>
-                <h3 className="font-bold text-sm flex items-center gap-2">
+                <h3 className="font-bold text-sm flex flex-wrap items-center gap-2">
                   <span>Manajemen Tutup Buku Periode ({period})</span>
                   {isPeriodClosed && <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400" />}
+                  {!isPeriodClosed && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 tabular-nums">
+                      Batas Tgl {settings.bookClosingDueDay ?? 5}
+                    </span>
+                  )}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   {isPeriodClosed

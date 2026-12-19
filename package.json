@@ -12,6 +12,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test": "tsx tests/system_test_suite.ts",
+    "test:api": "tsx tests/api_integration_suite.ts",
     "audit:ui": "node scripts/audit-ui.mjs",
     "verify": "npm run audit:ui && npm run lint && npm test && npm run build"
   },

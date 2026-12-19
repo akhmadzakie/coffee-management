@@ -10,6 +10,7 @@ import {
   isNonOperationalCashTransaction,
 } from "../utils/financeMetrics";
 import { ViewState } from "../types";
+import { BookClosingReminderBanner } from "./common/BookClosingReminderBanner";
 import {
   Wallet,
   PiggyBank,
@@ -82,6 +83,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigate }
     contracts,
     bankReconciliations,
     closedPeriods,
+    settings,
   } = useStore();
 
   const [initialPeriodYear, initialPeriodMonthNum] = getLocalPeriodString()
@@ -412,6 +414,20 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigate }
           />
         </div>
       </div>
+
+      {/* ─── Pengingat Tutup Buku Bulan Lalu ─────────────────────────────── */}
+      <BookClosingReminderBanner
+        settings={settings}
+        closedPeriods={closedPeriods}
+        currentRole={currentUser?.role}
+        isReadOnly={isOwner}
+        onReviewPreviousPeriod={(prevPeriod) => {
+          try {
+            window.sessionStorage.setItem("julias_finance_reports_period", prevPeriod);
+          } catch {}
+          onNavigate("finance_reports");
+        }}
+      />
 
       {/* ─── Finance AI Copilot Hub (Bookkeeping & Smart OCR) ─────────────── */}
       <div className="relative overflow-hidden rounded-3xl bg-brand-gradient text-white p-5 sm:p-6 shadow-xl border border-brand-700/60">
@@ -990,7 +1006,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigate }
                   Periode: {latestRecon.period}
                 </p>
                 <div className="flex items-center gap-2 mt-1.5">
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${latestRecon.status === "RECONCILED" ? "bg-emerald-50 text-emerald-800 border border-emerald-200" : "bg-amber-50 text-amber-800 border border-amber-200"}`}>
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${latestRecon.status === "FINAL" ? "bg-emerald-50 text-emerald-800 border border-emerald-200" : "bg-amber-50 text-amber-800 border border-amber-200"}`}>
                     Status: {latestRecon.status}
                   </span>
                 </div>

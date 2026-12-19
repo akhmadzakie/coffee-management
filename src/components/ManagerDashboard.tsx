@@ -84,6 +84,7 @@ import {
 import { motion, AnimatePresence } from "motion/react";
 import { ManagerApprovalModal } from "./ManagerApprovalModal";
 import { MyPayslipsCard } from "./common/MyPayslipsCard";
+import { BookClosingReminderBanner } from "./common/BookClosingReminderBanner";
 import { ManagerApprovalRequest } from "../types";
 
 interface ManagerDashboardProps {
@@ -662,6 +663,20 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
           </button>
         </div>
       )}
+
+      {/* ─── Pengingat Tutup Buku Bulan Lalu ─────────────────────────────── */}
+      <BookClosingReminderBanner
+        settings={settings}
+        closedPeriods={closedPeriods}
+        currentRole={currentUser?.role}
+        isReadOnly={isReadOnly}
+        onReviewPreviousPeriod={(prevPeriod) => {
+          try {
+            window.sessionStorage.setItem("julias_finance_reports_period", prevPeriod);
+          } catch {}
+          onNavigate("finance_reports");
+        }}
+      />
 
       {/* 4 Smart Executive Management Health Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

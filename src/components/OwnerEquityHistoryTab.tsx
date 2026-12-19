@@ -136,11 +136,28 @@ export const OwnerEquityHistoryTab: React.FC<OwnerEquityHistoryTabProps> = ({
 
   const periodLabel = selectedYear === "ALL" ? "Semua_Periode" : `Tahun_${selectedYear}`;
 
+  const exportHistory: OwnerEquityHistoryResult = useMemo(
+    () => ({
+      ...history,
+      monthlyRows: filteredMonthlyRows,
+      ledgerRows: filteredLedgerRows,
+      totalNetProfit: filteredMonthlyTotals.netProfit,
+      totalOwnerShare: filteredMonthlyTotals.ownerShareAmount,
+      totalOwnerPrive: filteredMonthlyTotals.ownerPriveTotal,
+      totalOwnerRemaining: filteredMonthlyTotals.ownerRemainingEntitlement,
+      totalReserveShare: filteredMonthlyTotals.reserveShareAmount,
+      totalInvestorShare: filteredMonthlyTotals.investorShareAmount,
+      totalInvestorPaid: filteredMonthlyTotals.investorPaidTotal,
+      totalCapex: filteredMonthlyTotals.capexExpense,
+    }),
+    [history, filteredMonthlyRows, filteredLedgerRows, filteredMonthlyTotals]
+  );
+
   const handleExportExcel = async () => {
     setIsExporting(true);
     try {
       await exportOwnerEquityHistoryXlsx({
-        history,
+        history: exportHistory,
         settings,
         periodLabel,
       });
@@ -155,7 +172,7 @@ export const OwnerEquityHistoryTab: React.FC<OwnerEquityHistoryTabProps> = ({
   const handleExportPdf = () => {
     try {
       exportOwnerEquityHistoryPDF({
-        history,
+        history: exportHistory,
         settings,
         periodLabel,
       });

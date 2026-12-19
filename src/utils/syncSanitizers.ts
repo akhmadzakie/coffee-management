@@ -2299,6 +2299,8 @@ export const GENERIC_CRUD_BLOCKED_TABLES = [
   "audit_logs",
   "device_sessions",
   "users",
+  "settings",
+  "closed_periods",
 ] as const;
 
 /** Menegakkan pembatasan tabel dan RBAC pada endpoint CRUD generik `/api/:table`. */

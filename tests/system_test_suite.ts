@@ -61,6 +61,7 @@ import {
   isAdminBankOrMdrTransaction,
   isNonOperationalCashTransaction,
   isOwnerCapitalInjectionCashTransaction,
+  isOwnerPriveCashTransaction,
   buildIngredientCategoryList,
   filterIngredientCategoriesByDivision,
   resolveIngredientCategoryDivision,
@@ -78,6 +79,9 @@ import {
   isSalesCashTransaction,
   computeRevenueCategoryBreakdown,
   isInvestorDistributionCashTransaction,
+  normalizeBookClosingConfig,
+  formatPayrollCutoffLabel,
+  evaluateBookClosingReminder,
 } from "../src/utils/financeMetrics";
 import {
   sanitizeIngredientRecord,
@@ -220,6 +224,17 @@ import {
   resolveUserOwnPayslips,
   syncAttendanceRecordsWithDaily,
 } from "../src/utils/attendanceRecap";
+import {
+  GOOGLE_DRIVE_BACKUP_SCOPE,
+  encryptDriveSecret,
+  decryptDriveSecret,
+  signOAuthState,
+  verifyOAuthState,
+  buildGoogleDriveOAuthUrl,
+  shouldRunScheduledDriveBackup,
+  buildMultipartDriveUploadBody,
+  sanitizeGoogleDriveConfigForClient,
+} from "../src/utils/googleDriveBackup";
 import {
   resolveProductAndVariant,
   inferProductGroup,
@@ -7369,6 +7384,254 @@ test("53b. ledgerRows computeOwnerEquityHistory menyusun saldo akumulasi modal, 
   assert.strictEqual(res.ledgerRows[2].runningCapitalInvested, 100000000);
   assert.strictEqual(res.ledgerRows[2].runningReturned, 25000000);
   assert.strictEqual(res.ledgerRows[2].runningRoiPercent, 25);
+});
+
+// -------------------------------------------------------------
+// TEST SUITE 54: GOOGLE DRIVE OAUTH2 AUTOMATED BACKUP HELPERS
+// -------------------------------------------------------------
+console.log("\n[Suite 54] Google Drive OAuth2 Backup Helpers...");
+
+test("54a. Enkripsi AES-256-GCM, HMAC OAuth state, URL OAuth drive.file & sanitasi config klien", () => {
+  const secretKey = "unit-test-master-secret";
+  const cipher = encryptDriveSecret("refresh-token-rahasia-123", secretKey);
+  assert.ok(cipher.startsWith("enc:v1:"));
+  assert.strictEqual(decryptDriveSecret(cipher, secretKey), "refresh-token-rahasia-123");
+  assert.strictEqual(decryptDriveSecret(cipher, "wrong-key"), "");
+
+  const nowMs = 1_700_000_000_000;
+  const state = signOAuthState(secretKey, nowMs);
+  assert.strictEqual(verifyOAuthState(state, secretKey, 600_000, nowMs + 10_000), true);
+  assert.strictEqual(verifyOAuthState(state, secretKey, 600_000, nowMs + 700_000), false);
+  assert.strictEqual(verifyOAuthState(`${state}x`, secretKey, 600_000, nowMs + 10_000), false);
+
+  const authUrl = buildGoogleDriveOAuthUrl({
+    clientId: "12345.apps.googleusercontent.com",
+    redirectUri: "https://example.com/api/admin/google-drive/callback",
+    state,
+  });
+  const parsedUrl = new URL(authUrl);
+  assert.strictEqual(parsedUrl.searchParams.get("scope"), GOOGLE_DRIVE_BACKUP_SCOPE);
+  assert.strictEqual(parsedUrl.searchParams.get("access_type"), "offline");
+  assert.strictEqual(parsedUrl.searchParams.get("prompt"), "consent");
+
+  const safeClient = sanitizeGoogleDriveConfigForClient(
+    {
+      enabled: true,
+      scheduleHourWita: 2,
+      retentionDays: 30,
+      folderName: "Julia's ERP Backups",
+      clientId: "1234567890-abcdefg.apps.googleusercontent.com",
+      clientSecretEnc: cipher,
+      refreshTokenEnc: cipher,
+    },
+    { redirectUri: "https://example.com/api/admin/google-drive/callback" }
+  );
+  assert.strictEqual(safeClient.isConnected, true);
+  assert.strictEqual(safeClient.hasClientCredentials, true);
+  assert.strictEqual("clientSecretEnc" in safeClient, false);
+  assert.strictEqual("refreshTokenEnc" in safeClient, false);
+});
+
+test("54b. shouldRunScheduledDriveBackup menghormati jam WITA & 1x/hari serta multipart upload valid", () => {
+  // 2026-12-19T18:10:00Z = 2026-12-20 02:10 WITA
+  const wita0210 = new Date("2026-12-19T18:10:00Z");
+  // 2026-12-19T17:50:00Z = 2026-12-20 01:50 WITA
+  const wita0150 = new Date("2026-12-19T17:50:00Z");
+
+  assert.strictEqual(
+    shouldRunScheduledDriveBackup({
+      enabled: true,
+      isConnected: true,
+      scheduleHourWita: 2,
+      lastBackupDateWita: "2026-12-19",
+      now: wita0150,
+    }),
+    false
+  );
+  assert.strictEqual(
+    shouldRunScheduledDriveBackup({
+      enabled: true,
+      isConnected: true,
+      scheduleHourWita: 2,
+      lastBackupDateWita: "2026-12-19",
+      now: wita0210,
+    }),
+    true
+  );
+  assert.strictEqual(
+    shouldRunScheduledDriveBackup({
+      enabled: true,
+      isConnected: true,
+      scheduleHourWita: 2,
+      lastBackupDateWita: "2026-12-20",
+      now: wita0210,
+    }),
+    false
+  );
+
+  const mp = buildMultipartDriveUploadBody({
+    fileName: "backup-erp-2026-12-20-0200.json.gz",
+    mimeType: "application/gzip",
+    folderId: "folder-abc",
+    contentBuffer: Buffer.from("gzip-bytes"),
+  });
+  assert.ok(mp.contentType.startsWith("multipart/related; boundary="));
+  const rawBody = mp.body.toString("utf8");
+  assert.ok(rawBody.includes('"parents":["folder-abc"]'));
+  assert.ok(rawBody.includes("backup-erp-2026-12-20-0200.json.gz"));
+  assert.ok(rawBody.includes("gzip-bytes"));
+});
+
+// -------------------------------------------------------------
+// TEST SUITE 55: ROUND 3 DEEP AUDIT REGRESSION FIXES
+// -------------------------------------------------------------
+console.log("\n[Suite 55] Round 3 Deep Audit Regression Fixes...");
+
+test("55a. computeAutoOverheadBaseline mengecualikan Prive Owner, Bagi Hasil Investor & transfer TRF-", () => {
+  const baseline = computeAutoOverheadBaseline({
+    currentPeriod: "2026-10",
+    cashTransactions: [
+      { id: "op-1", accountId: "bank-1", type: "CASH_OUT", date: "2026-09-10", amount: 3000000, description: "Listrik", category: "Listrik & PLN", categoryId: "cat-listrik" },
+      { id: "pr-1", accountId: "bank-1", type: "CASH_OUT", date: "2026-09-20", amount: 10000000, description: "Prive Owner: September", category: "Prive Owner", categoryId: null, referenceId: "PRIVE-OWNER:1" },
+      { id: "iv-1", accountId: "bank-1", type: "CASH_OUT", date: "2026-09-21", amount: 5000000, description: "Bagi Hasil Investor", category: "Bagi Hasil Investor", categoryId: null, referenceId: "INVESTOR-SHARE:1" },
+      { id: "tr-1", accountId: "bank-1", type: "CASH_OUT", date: "2026-09-22", amount: 8000000, description: "Setor kas", category: "Transfer Kas", categoryId: null, referenceId: "TRF-123" },
+    ],
+    expenseCategories: [
+      { id: "cat-listrik", name: "Listrik & PLN", type: "UTILITAS", parentId: null, color: "#f59e0b", icon: "zap", isActive: true, sortOrder: 1 },
+    ],
+    payrollRecords: [],
+    salesTransactions: [],
+    contracts: [],
+  });
+  assert.strictEqual(baseline.monthlyOperational, 3000000);
+});
+
+test("55b. isOwnerPriveCashTransaction & isInvestorDistributionCashTransaction saling eksklusif (anti double-count)", () => {
+  const mixedTx: CashTransaction = {
+    id: "mix-1",
+    accountId: "bank-1",
+    type: "CASH_OUT",
+    date: "2026-09-15",
+    amount: 4000000,
+    description: "Prive dividen",
+    category: "Bagi Hasil Investor & Prive",
+  };
+  assert.strictEqual(isInvestorDistributionCashTransaction(mixedTx), true);
+  assert.strictEqual(isOwnerPriveCashTransaction(mixedTx), false);
+
+  const alloc = computeOwnerProfitAllocation({
+    netProfit: 10000000,
+    cashTransactions: [mixedTx],
+    cashAccounts: [{ id: "bank-1", name: "Bank", type: "BANK", isDefault: true }],
+    ownerPercent: 50,
+    reservePercent: 20,
+    investorPercent: 30,
+  });
+  assert.strictEqual(alloc.ownerPriveTotal, 0);
+  assert.strictEqual(alloc.investorPaidTotal, 4000000);
+  assert.strictEqual(alloc.retainedProfitAfterPrive, 6000000);
+
+  const roi = computeOwnerRoiPayback({
+    initialCapital: 10000000,
+    cashTransactions: [mixedTx],
+  });
+  assert.strictEqual(roi.totalCapitalReturned, 4000000);
+});
+
+test("55c. evaluateGenericTableAccess memblokir settings dan closed_periods dari endpoint CRUD generik", () => {
+  const mgr = { role: "MANAGER", isSuspended: false };
+  const fin = { role: "FINANCE", isSuspended: false };
+  assert.strictEqual("error" in evaluateGenericTableAccess(mgr, "settings"), true);
+  assert.strictEqual("error" in evaluateGenericTableAccess(fin, "settings"), true);
+  assert.strictEqual("error" in evaluateGenericTableAccess(mgr, "closed_periods"), true);
+  assert.strictEqual("error" in evaluateGenericTableAccess(fin, "closed_periods"), true);
+});
+
+console.log("\n[Suite 56] Pengaturan Jadwal Tutup Buku & Cut-Off Payroll...");
+
+test("56a. normalizeBookClosingConfig & formatPayrollCutoffLabel memvalidasi & meng-clamp nilai", () => {
+  assert.deepStrictEqual(normalizeBookClosingConfig(undefined), {
+    bookClosingDueDay: 5,
+    payrollCutoffDay: 0,
+    enableClosingReminder: true,
+  });
+  assert.deepStrictEqual(
+    normalizeBookClosingConfig({
+      bookClosingDueDay: 99,
+      payrollCutoffDay: 25,
+      enableClosingReminder: false,
+    }),
+    {
+      bookClosingDueDay: 28,
+      payrollCutoffDay: 25,
+      enableClosingReminder: false,
+    }
+  );
+  assert.deepStrictEqual(
+    normalizeBookClosingConfig({
+      bookClosingDueDay: 0,
+      payrollCutoffDay: 31,
+      enableClosingReminder: true,
+    }),
+    {
+      bookClosingDueDay: 1,
+      payrollCutoffDay: 0,
+      enableClosingReminder: true,
+    }
+  );
+  assert.strictEqual(formatPayrollCutoffLabel(0), "Akhir Bulan (Tgl 28–31)");
+  assert.strictEqual(formatPayrollCutoffLabel(25), "Tgl 25 setiap bulan");
+});
+
+test("56b. evaluateBookClosingReminder menangani UPCOMING, DUE_TODAY, OVERDUE, CLOSED, DISABLED & rollover Januari", () => {
+  const upcoming = evaluateBookClosingReminder({
+    todayYmd: "2026-12-03",
+    closedPeriods: [],
+    bookClosingDueDay: 5,
+    enableClosingReminder: true,
+  });
+  assert.strictEqual(upcoming.status, "UPCOMING");
+  assert.strictEqual(upcoming.shouldShowBanner, true);
+  assert.strictEqual(upcoming.previousPeriod, "2026-11");
+  assert.strictEqual(upcoming.daysRemaining, 2);
+
+  const dueToday = evaluateBookClosingReminder({
+    todayYmd: "2026-12-05",
+    closedPeriods: [],
+    bookClosingDueDay: 5,
+    enableClosingReminder: true,
+  });
+  assert.strictEqual(dueToday.status, "DUE_TODAY");
+  assert.strictEqual(dueToday.shouldShowBanner, true);
+
+  const overdue = evaluateBookClosingReminder({
+    todayYmd: "2027-01-08",
+    closedPeriods: [],
+    bookClosingDueDay: 5,
+    enableClosingReminder: true,
+  });
+  assert.strictEqual(overdue.status, "OVERDUE");
+  assert.strictEqual(overdue.shouldShowBanner, true);
+  assert.strictEqual(overdue.previousPeriod, "2026-12");
+  assert.strictEqual(overdue.daysOverdue, 3);
+
+  const closed = evaluateBookClosingReminder({
+    todayYmd: "2026-12-10",
+    closedPeriods: [{ period: "2026-11" }],
+    bookClosingDueDay: 5,
+    enableClosingReminder: true,
+  });
+  assert.strictEqual(closed.status, "CLOSED");
+  assert.strictEqual(closed.shouldShowBanner, false);
+
+  const disabled = evaluateBookClosingReminder({
+    todayYmd: "2026-12-10",
+    closedPeriods: [],
+    bookClosingDueDay: 5,
+    enableClosingReminder: false,
+  });
+  assert.strictEqual(disabled.status, "DISABLED");
+  assert.strictEqual(disabled.shouldShowBanner, false);
 });
 
 // -------------------------------------------------------------

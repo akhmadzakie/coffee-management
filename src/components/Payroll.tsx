@@ -5,7 +5,7 @@ import { toast } from "../context/ToastContext";
 import { ConfirmModal, useConfirm } from "./common/ConfirmModal";
 import { CustomSelect } from "./common/CustomSelect";
 import { formatCurrency } from "../utils/format";
-import { computePeriodFinancialSummary } from "../utils/financeMetrics";
+import { computePeriodFinancialSummary, formatPayrollCutoffLabel } from "../utils/financeMetrics";
 import { DEFAULT_STORE_TIMEZONE, getLocalPeriodString } from "../utils/dateUtils";
 import {
   calculateWorkDurationHours,
@@ -207,7 +207,7 @@ export function Payroll() {
         ).length;
         const kpi = kpiRecords.find(
           (k: any) =>
-            k.employeeId === emp.id &&
+            resolveCanonicalEmployeeId(k.employeeId, employees, users) === emp.id &&
             (k.period || `${k.year}-${String(k.month || 1).padStart(2, "0")}`) === period
         );
 
@@ -243,12 +243,14 @@ export function Payroll() {
         
         // Otomatisasi Perhitungan Bonus KPI Berdasarkan Jobdesk & Disiplin
         const userObj = (users || []).find((u: any) => u.id === emp.id || u.username === emp.username);
-        const isLeader = emp.position?.toUpperCase().includes("LEADER") || 
-                         emp.position?.toUpperCase().includes("HEAD") ||
-                         emp.position?.toUpperCase().includes("SPV") ||
-                         emp.position?.toUpperCase().includes("SUPERVISOR") ||
-                         userObj?.role === "LEADER" || 
-                         dailyChecklists.some((c: any) => c.employeeId === emp.id || c.employeeId === userObj?.id);
+        const isLeader =
+          !isManagerOrFinance &&
+          (emp.position?.toUpperCase().includes("LEADER") ||
+            emp.position?.toUpperCase().includes("HEAD") ||
+            emp.position?.toUpperCase().includes("SPV") ||
+            emp.position?.toUpperCase().includes("SUPERVISOR") ||
+            userObj?.role === "LEADER" ||
+            dailyChecklists.some((c: any) => c.employeeId === emp.id || c.employeeId === userObj?.id));
 
         const empChecklists = (dailyChecklists || []).filter(
           (c: any) => (c.employeeId === emp.id || (userObj && c.employeeId === userObj.id)) && String(c.date || "").startsWith(period)
@@ -320,7 +322,17 @@ export function Payroll() {
         const autoScore = isManagerOrFinance
           ? Math.max(
               0,
-              Math.min(100, Math.round(Number((kpi as any)?.score ?? (kpi as any)?.completionPercentage ?? 0)))
+              Math.min(
+                100,
+                Math.round(
+                  Number(
+                    (kpi as any)?.totalScore ??
+                      (kpi as any)?.score ??
+                      (kpi as any)?.completionPercentage ??
+                      0
+                  )
+                )
+              )
             )
           : isLeader
           ? (checklistDays > 0 
@@ -932,7 +944,11 @@ export function Payroll() {
         </div>
 
         {/* Month Selector Pill */}
-        <div className="shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[11px] font-bold bg-slate-50/90 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700/70 tabular-nums whitespace-nowrap">
+            <Calendar className="w-3.5 h-3.5 text-brand-600 dark:text-brand-300 shrink-0" />
+            <span>Cut-Off: {formatPayrollCutoffLabel(settings?.payrollCutoffDay)}</span>
+          </span>
           <CustomMonthPicker
             value={period}
             onChange={setPeriod}

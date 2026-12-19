@@ -201,14 +201,8 @@ export function computeAutoOverheadBaseline(
     const p = extractValidPeriod(t.date);
     if (!p) continue;
 
-    const ref = String(t.referenceId || "");
     const catText = String(t.category || "").toLowerCase();
-    if (
-      ref.startsWith("TRANSFER:") ||
-      ref.startsWith("OPENING:") ||
-      catText === "transfer antar kas" ||
-      catText === "saldo awal"
-    ) {
+    if (isNonOperationalCashTransaction(t)) {
       continue;
     }
 
@@ -2475,7 +2469,7 @@ export function recoverOrphanCashAccountsAndCategories(
   };
 }
 
-/** Mengecek apakah transaksi kas keluar adalah penarikan modal / prive Owner. */
+/** Mengecek apakah transaksi kas keluar adalah penarikan modal / prive Owner (eksklusif dari distribusi Investor). */
 export function isOwnerPriveCashTransaction(
   t: Pick<CashTransaction, "type" | "category" | "description" | "referenceId">
 ): boolean {
@@ -2483,8 +2477,9 @@ export function isOwnerPriveCashTransaction(
   const cat = String(t.category || "").trim().toLowerCase();
   const desc = String(t.description || "").trim().toLowerCase();
   const ref = String(t.referenceId || "").trim().toUpperCase();
+  if (ref.startsWith("PRIVE-")) return true;
+  if (isInvestorDistributionCashTransaction(t)) return false;
   return (
-    ref.startsWith("PRIVE-") ||
     cat.includes("prive") ||
     cat.includes("penarikan modal") ||
     cat.includes("penarikan owner") ||
@@ -3444,5 +3439,156 @@ export function computeRevenueCategoryBreakdown(params: {
     totalSalesCashIn,
     totalOtherCashIn,
     totalRevenueCashIn,
+  };
+}
+
+// ─── JADWAL TUTUP BUKU & CUT-OFF PAYROLL ────────────────────────────────────
+
+export interface BookClosingConfig {
+  bookClosingDueDay: number; // 1..28 (default 5)
+  payrollCutoffDay: number; // 0 = Akhir Bulan (tgl 28-31), atau 1..28
+  enableClosingReminder: boolean; // default true
+}
+
+export type BookClosingReminderStatus =
+  | "DISABLED"
+  | "CLOSED"
+  | "UPCOMING"
+  | "DUE_TODAY"
+  | "OVERDUE";
+
+export interface BookClosingReminderState {
+  status: BookClosingReminderStatus;
+  shouldShowBanner: boolean;
+  currentPeriod: string;
+  previousPeriod: string;
+  currentDay: number;
+  dueDay: number;
+  daysRemaining: number;
+  daysOverdue: number;
+}
+
+export function normalizeBookClosingConfig(raw?: {
+  bookClosingDueDay?: unknown;
+  payrollCutoffDay?: unknown;
+  enableClosingReminder?: unknown;
+} | null): BookClosingConfig {
+  const rawDue = raw?.bookClosingDueDay;
+  const parsedDue = Number(rawDue);
+  const bookClosingDueDay =
+    rawDue === undefined || rawDue === null || rawDue === "" || !Number.isFinite(parsedDue)
+      ? 5
+      : Math.min(28, Math.max(1, Math.round(parsedDue)));
+
+  const rawCutoff = raw?.payrollCutoffDay;
+  let payrollCutoffDay = 0;
+  if (rawCutoff !== undefined && rawCutoff !== null && rawCutoff !== "") {
+    const parsedCutoff = Math.round(Number(rawCutoff));
+    if (Number.isFinite(parsedCutoff) && parsedCutoff >= 1 && parsedCutoff <= 28) {
+      payrollCutoffDay = parsedCutoff;
+    }
+  }
+
+  const enableClosingReminder = raw?.enableClosingReminder !== false;
+
+  return {
+    bookClosingDueDay,
+    payrollCutoffDay,
+    enableClosingReminder,
+  };
+}
+
+export function formatPayrollCutoffLabel(payrollCutoffDay?: number): string {
+  const normalized = normalizeBookClosingConfig({ payrollCutoffDay }).payrollCutoffDay;
+  if (normalized === 0) return "Akhir Bulan (Tgl 28–31)";
+  return `Tgl ${normalized} setiap bulan`;
+}
+
+export function evaluateBookClosingReminder(params: {
+  todayYmd: string;
+  closedPeriods: Array<{ period?: string | null }>;
+  bookClosingDueDay?: number;
+  enableClosingReminder?: boolean;
+}): BookClosingReminderState {
+  const cfg = normalizeBookClosingConfig({
+    bookClosingDueDay: params.bookClosingDueDay,
+    enableClosingReminder: params.enableClosingReminder,
+  });
+
+  const cleanToday = String(params.todayYmd || "").trim();
+  const currentPeriod = /^\d{4}-\d{2}/.test(cleanToday)
+    ? cleanToday.slice(0, 7)
+    : getLocalPeriodString();
+  const rawDay = /^\d{4}-\d{2}-\d{2}/.test(cleanToday)
+    ? Number(cleanToday.slice(8, 10))
+    : Number(getLocalDateString().slice(8, 10));
+  const currentDay = Math.min(31, Math.max(1, Number.isFinite(rawDay) ? Math.round(rawDay) : 1));
+  const previousPeriod = getPreviousPeriodString(currentPeriod);
+  const dueDay = cfg.bookClosingDueDay;
+
+  if (!cfg.enableClosingReminder) {
+    return {
+      status: "DISABLED",
+      shouldShowBanner: false,
+      currentPeriod,
+      previousPeriod,
+      currentDay,
+      dueDay,
+      daysRemaining: Math.max(0, dueDay - currentDay),
+      daysOverdue: 0,
+    };
+  }
+
+  const isPreviousClosed = (params.closedPeriods || []).some(
+    (cp) => String(cp?.period || "").trim() === previousPeriod
+  );
+  if (isPreviousClosed) {
+    return {
+      status: "CLOSED",
+      shouldShowBanner: false,
+      currentPeriod,
+      previousPeriod,
+      currentDay,
+      dueDay,
+      daysRemaining: 0,
+      daysOverdue: 0,
+    };
+  }
+
+  if (currentDay < dueDay) {
+    return {
+      status: "UPCOMING",
+      shouldShowBanner: true,
+      currentPeriod,
+      previousPeriod,
+      currentDay,
+      dueDay,
+      daysRemaining: dueDay - currentDay,
+      daysOverdue: 0,
+    };
+  }
+
+  if (currentDay === dueDay) {
+    return {
+      status: "DUE_TODAY",
+      shouldShowBanner: true,
+      currentPeriod,
+      previousPeriod,
+      currentDay,
+      dueDay,
+      daysRemaining: 0,
+      daysOverdue: 0,
+    };
+  }
+
+  return {
+    status: "OVERDUE",
+    shouldShowBanner: true,
+    currentPeriod,
+    previousPeriod,
+    currentDay,
+    dueDay,
+    daysRemaining: dueDay - currentDay,
+    daysOverdue: currentDay - dueDay,
   };
 }

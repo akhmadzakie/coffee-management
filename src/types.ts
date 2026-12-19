@@ -419,6 +419,9 @@ export interface Settings {
   profitShareReservePercent?: number;
   profitShareInvestorPercent?: number;
   ownerInitialCapital?: number;
+  bookClosingDueDay?: number;
+  payrollCutoffDay?: number;
+  enableClosingReminder?: boolean;
   autoSeedDisabled?: boolean;
   lastCleanedAt?: string | null;
 }

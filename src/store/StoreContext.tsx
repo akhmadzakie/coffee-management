@@ -70,6 +70,7 @@ import {
   DEFAULT_INGREDIENT_CATEGORIES,
   getSaleTransactionAmount,
   isSalesCashTransaction,
+  normalizeBookClosingConfig,
   recoverOrphanCashAccountsAndCategories,
 } from "../utils/financeMetrics";
 import {
@@ -1315,6 +1316,13 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
         ? "/api/sync"
         : `/api/sync?v=${serverVersionRef.current}`;
 
+      const dirtySnapshot = new Map(dirtyVersionRef.current);
+      const hasWildcardMutation = () =>
+        (dirtyVersionRef.current.get("*") || 0) !== (dirtySnapshot.get("*") || 0);
+      const wasMutatedDuringFetch = (tableKey: string) =>
+        hasWildcardMutation() ||
+        (dirtyVersionRef.current.get(tableKey) || 0) !== (dirtySnapshot.get(tableKey) || 0);
+
       const res = await fetch(url, {
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       });
@@ -1390,19 +1398,27 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
           expenseCategories: loadedCategories,
         });
 
-        setCashAccounts(recovery.recoveredAccounts);
-        setCashTransactions(normalizedTransactions);
-        setExpenseCategories(recovery.recoveredCategories);
+        setCashAccounts((prev) =>
+          wasMutatedDuringFetch("cash_accounts") ? prev : recovery.recoveredAccounts
+        );
+        if (!wasMutatedDuringFetch("cash_transactions")) {
+          setCashTransactions(normalizedTransactions);
+        }
+        if (!wasMutatedDuringFetch("expense_categories")) {
+          setExpenseCategories(recovery.recoveredCategories);
+        }
         try {
-          if (recovery.recoveredAccounts.length > 0) {
+          if (!wasMutatedDuringFetch("cash_accounts") && recovery.recoveredAccounts.length > 0) {
             localStorage.setItem("app_cash_accounts_cache", JSON.stringify(recovery.recoveredAccounts));
           }
-          localStorage.setItem("app_cash_transactions_cache", JSON.stringify(normalizedTransactions));
-          if (recovery.recoveredCategories.length > 0) {
+          if (!wasMutatedDuringFetch("cash_transactions")) {
+            localStorage.setItem("app_cash_transactions_cache", JSON.stringify(normalizedTransactions));
+          }
+          if (!wasMutatedDuringFetch("expense_categories") && recovery.recoveredCategories.length > 0) {
             localStorage.setItem("app_expense_categories_cache", JSON.stringify(recovery.recoveredCategories));
           }
         } catch {}
-        if (data.settings) {
+        if (data.settings && !wasMutatedDuringFetch("settings")) {
           const s = data.settings;
           const parseArr = (v: any) => {
             if (Array.isArray(v)) return v;
@@ -1475,13 +1491,31 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
               posSupervisorPin: String(s.posSupervisorPin ?? ""),
               autoDeductStockOnSale: s.autoDeductStockOnSale === true,
               allowNegativeStockSale: s.allowNegativeStockSale !== false,
+              ...normalizeBookClosingConfig({
+                bookClosingDueDay:
+                  s.bookClosingDueDay !== undefined
+                    ? s.bookClosingDueDay
+                    : prevSettings?.bookClosingDueDay,
+                payrollCutoffDay:
+                  s.payrollCutoffDay !== undefined
+                    ? s.payrollCutoffDay
+                    : prevSettings?.payrollCutoffDay,
+                enableClosingReminder:
+                  s.enableClosingReminder !== undefined
+                    ? s.enableClosingReminder
+                    : prevSettings?.enableClosingReminder,
+              }),
               autoSeedDisabled: Boolean(s.autoSeedDisabled),
               lastCleanedAt: s.lastCleanedAt ?? null,
             };
             computedSettingsToCache = newSettings;
             return newSettings;
           });
-          if (!Array.isArray(data.daily_sales_recaps) && Array.isArray(s.dailySalesRecaps)) {
+          if (
+            !Array.isArray(data.daily_sales_recaps) &&
+            Array.isArray(s.dailySalesRecaps) &&
+            !wasMutatedDuringFetch("daily_sales_recaps")
+          ) {
             const sortedLegacy = [...s.dailySalesRecaps].sort((a: DailySalesRecap, b: DailySalesRecap) =>
               b.date.localeCompare(a.date)
             );
@@ -1496,28 +1530,28 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
             }
           } catch {}
         }
-        if (Array.isArray(data.users) && data.users.length > 0)
+        if (Array.isArray(data.users) && data.users.length > 0 && !wasMutatedDuringFetch("users"))
           setUsers(data.users);
-        if (Array.isArray(data.device_sessions))
+        if (Array.isArray(data.device_sessions) && !wasMutatedDuringFetch("device_sessions"))
           setSessions(data.device_sessions);
-        if (Array.isArray(data.ingredients)) {
+        if (Array.isArray(data.ingredients) && !wasMutatedDuringFetch("ingredients")) {
           setIngredients(data.ingredients);
           try {
             localStorage.setItem("app_ingredients_cache", JSON.stringify(data.ingredients));
           } catch {}
         }
-        if (Array.isArray(data.recipes)) {
+        if (Array.isArray(data.recipes) && !wasMutatedDuringFetch("recipes")) {
           const normalizedRecipes = normalizeRecipeList(data.recipes);
           setRecipes(normalizedRecipes);
           try {
             localStorage.setItem("app_recipes_cache", JSON.stringify(normalizedRecipes));
           } catch {}
         }
-        if (Array.isArray(data.stock_movements))
+        if (Array.isArray(data.stock_movements) && !wasMutatedDuringFetch("stock_movements"))
           setStockMovements(data.stock_movements);
-        if (Array.isArray(data.sales_transactions))
+        if (Array.isArray(data.sales_transactions) && !wasMutatedDuringFetch("sales_transactions"))
           setSalesTransactions(data.sales_transactions);
-        if (Array.isArray(data.daily_sales_recaps)) {
+        if (Array.isArray(data.daily_sales_recaps) && !wasMutatedDuringFetch("daily_sales_recaps")) {
           const sortedRecaps = [...data.daily_sales_recaps].sort(
             (a: DailySalesRecap, b: DailySalesRecap) => b.date.localeCompare(a.date)
           );
@@ -1526,47 +1560,47 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
             localStorage.setItem("app_daily_sales_recaps", JSON.stringify(sortedRecaps));
           } catch {}
         }
-        if (Array.isArray(data.sales_import_logs))
+        if (Array.isArray(data.sales_import_logs) && !wasMutatedDuringFetch("sales_import_logs"))
           setSalesImportLogs(data.sales_import_logs);
 
-        if (Array.isArray(data.audit_logs)) setAuditLogs(data.audit_logs);
-        if (Array.isArray(data.suppliers)) setSuppliers(data.suppliers);
-        if (Array.isArray(data.purchase_orders))
+        if (Array.isArray(data.audit_logs) && !wasMutatedDuringFetch("audit_logs")) setAuditLogs(data.audit_logs);
+        if (Array.isArray(data.suppliers) && !wasMutatedDuringFetch("suppliers")) setSuppliers(data.suppliers);
+        if (Array.isArray(data.purchase_orders) && !wasMutatedDuringFetch("purchase_orders"))
           setPurchaseOrders(data.purchase_orders);
-        if (Array.isArray(data.shifts)) setShifts(data.shifts);
-        if (Array.isArray(data.employees)) setEmployees(data.employees);
-        if (Array.isArray(data.contracts)) setContracts(data.contracts);
-        if (Array.isArray(data.attendances)) setAttendances(data.attendances);
-        if (Array.isArray(data.dailyAttendances)) setDailyAttendances(data.dailyAttendances);
-        if (Array.isArray(data.dailyChecklists)) {
+        if (Array.isArray(data.shifts) && !wasMutatedDuringFetch("shifts")) setShifts(data.shifts);
+        if (Array.isArray(data.employees) && !wasMutatedDuringFetch("employees")) setEmployees(data.employees);
+        if (Array.isArray(data.contracts) && !wasMutatedDuringFetch("contracts")) setContracts(data.contracts);
+        if (Array.isArray(data.attendances) && !wasMutatedDuringFetch("attendances")) setAttendances(data.attendances);
+        if (Array.isArray(data.dailyAttendances) && !wasMutatedDuringFetch("dailyAttendances")) setDailyAttendances(data.dailyAttendances);
+        if (Array.isArray(data.dailyChecklists) && !wasMutatedDuringFetch("dailyChecklists")) {
           setDailyChecklists(data.dailyChecklists.map((c: any) => ({
             ...c,
             leaderTasks: typeof c.leaderTasks === 'string' ? (() => { try { return JSON.parse(c.leaderTasks); } catch { return []; } })() : (Array.isArray(c.leaderTasks) ? c.leaderTasks : [])
           })));
         }
-        if (Array.isArray(data.employeeShifts)) setEmployeeShifts(data.employeeShifts);
-        if (Array.isArray(data.kpiRecords)) setKpiRecords(data.kpiRecords);
+        if (Array.isArray(data.employeeShifts) && !wasMutatedDuringFetch("employeeShifts")) setEmployeeShifts(data.employeeShifts);
+        if (Array.isArray(data.kpiRecords) && !wasMutatedDuringFetch("kpiRecords")) setKpiRecords(data.kpiRecords);
         // Fase 1-4 (expense_categories sudah di-set dan dipulihkan bersama cash_accounts di atas)
-        if (Array.isArray(data.budgets)) setBudgets(data.budgets);
-        if (Array.isArray(data.bank_reconciliations)) setBankReconciliations(data.bank_reconciliations);
-        if (Array.isArray(data.bank_statement_lines)) setBankStatementLines(data.bank_statement_lines);
-        if (Array.isArray(data.stock_opnames)) setStockOpnames(data.stock_opnames);
-        if (Array.isArray(data.stock_opname_items)) setStockOpnameItems(data.stock_opname_items);
-        if (Array.isArray(data.payroll_records)) setPayrollRecords(data.payroll_records);
-        if (Array.isArray(data.promotions)) {
+        if (Array.isArray(data.budgets) && !wasMutatedDuringFetch("budgets")) setBudgets(data.budgets);
+        if (Array.isArray(data.bank_reconciliations) && !wasMutatedDuringFetch("bank_reconciliations")) setBankReconciliations(data.bank_reconciliations);
+        if (Array.isArray(data.bank_statement_lines) && !wasMutatedDuringFetch("bank_statement_lines")) setBankStatementLines(data.bank_statement_lines);
+        if (Array.isArray(data.stock_opnames) && !wasMutatedDuringFetch("stock_opnames")) setStockOpnames(data.stock_opnames);
+        if (Array.isArray(data.stock_opname_items) && !wasMutatedDuringFetch("stock_opname_items")) setStockOpnameItems(data.stock_opname_items);
+        if (Array.isArray(data.payroll_records) && !wasMutatedDuringFetch("payroll_records")) setPayrollRecords(data.payroll_records);
+        if (Array.isArray(data.promotions) && !wasMutatedDuringFetch("promotions")) {
           setPromotions(data.promotions);
           try {
             localStorage.setItem("coffee_promotions", JSON.stringify(data.promotions));
           } catch {}
         }
-        if (Array.isArray(data.closed_periods)) setClosedPeriods(data.closed_periods);
-        if (Array.isArray(data.products)) {
+        if (Array.isArray(data.closed_periods) && !wasMutatedDuringFetch("closed_periods")) setClosedPeriods(data.closed_periods);
+        if (Array.isArray(data.products) && !wasMutatedDuringFetch("products")) {
           setProducts(data.products);
           try {
             localStorage.setItem("app_products_cache", JSON.stringify(data.products));
           } catch {}
         }
-        if (Array.isArray(data.batch_preparations)) {
+        if (Array.isArray(data.batch_preparations) && !wasMutatedDuringFetch("batch_preparations")) {
           setBatchPreparations(data.batch_preparations);
           try {
             localStorage.setItem(
@@ -1575,13 +1609,13 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
             );
           } catch {}
         }
-        if (Array.isArray(data.kpiTasks)) {
+        if (Array.isArray(data.kpiTasks) && !wasMutatedDuringFetch("kpiTasks")) {
           setKpiTasks(data.kpiTasks);
           try {
             localStorage.setItem("kpi_tasks", JSON.stringify(data.kpiTasks));
           } catch {}
         }
-        if (Array.isArray(data.kpiBonusRules)) {
+        if (Array.isArray(data.kpiBonusRules) && !wasMutatedDuringFetch("kpiBonusRules")) {
           setKpiBonusRules(data.kpiBonusRules);
           try {
             localStorage.setItem("kpi_bonus_rules", JSON.stringify(data.kpiBonusRules));
@@ -1589,8 +1623,12 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
         }
 
         setLastSyncTime(new Date());
-        hasLocalChanges.current = false;
-        dirtyTablesRef.current.clear();
+        for (const key of Array.from(dirtyTablesRef.current)) {
+          if ((dirtyVersionRef.current.get(key) || 0) === (dirtySnapshot.get(key) || 0)) {
+            dirtyTablesRef.current.delete(key);
+          }
+        }
+        hasLocalChanges.current = dirtyTablesRef.current.size > 0;
 
         setTimeout(() => {
           isApplyingServerUpdate.current = false;
@@ -2019,6 +2057,7 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
     // Tunda pengecekan ke microtask agar jika handler yang sama ikut mengubah ingredients/products,
     // semua tabel terkirim bersamaan via debounced sync tanpa balapan data.
     queueMicrotask(() => {
+      if (isSyncingRef.current) return;
       const otherDirtyTables = Array.from(dirtyTablesRef.current).filter(
         (t) => t !== "settings" && t !== "audit_logs"
       );
@@ -2028,6 +2067,7 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
       const token = localStorage.getItem(sessionKey) || deviceRef.current?.sessionId;
       const sentSettingsVersion = dirtyVersionRef.current.get("settings") || 0;
       if (token) {
+        isSyncingRef.current = true;
         fetch("/api/sync", {
           method: "POST",
           headers: {
@@ -2037,18 +2077,31 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
           body: JSON.stringify({
             settings: newSettings,
           }),
-        }).then(async (res) => {
-          if (res.ok) {
-            const resData = await res.json().catch(() => null);
-            if (resData?.v) {
-              serverVersionRef.current = resData.v;
+        })
+          .then(async (res) => {
+            if (res.ok) {
+              const resData = await res.json().catch(() => null);
+              if (resData?.v) {
+                serverVersionRef.current = resData.v;
+              }
+              if ((dirtyVersionRef.current.get("settings") || 0) === sentSettingsVersion) {
+                dirtyTablesRef.current.delete("settings");
+                hasLocalChanges.current = dirtyTablesRef.current.size > 0;
+              }
+            } else {
+              console.warn("Direct settings sync rejected:", res.status);
+              dirtyTablesRef.current.add("settings");
+              hasLocalChanges.current = true;
             }
-            if ((dirtyVersionRef.current.get("settings") || 0) === sentSettingsVersion) {
-              dirtyTablesRef.current.delete("settings");
-              hasLocalChanges.current = dirtyTablesRef.current.size > 0;
-            }
-          }
-        }).catch((err) => console.warn("Direct settings sync failed:", err));
+          })
+          .catch((err) => {
+            console.warn("Direct settings sync failed:", err);
+            dirtyTablesRef.current.add("settings");
+            hasLocalChanges.current = true;
+          })
+          .finally(() => {
+            isSyncingRef.current = false;
+          });
       }
     });
   };

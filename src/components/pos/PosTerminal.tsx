@@ -55,7 +55,7 @@ import { PosTodayOrdersModal } from "./PosTodayOrdersModal";
 import { PosShiftModal } from "./PosShiftModal";
 import { PosCustomizeModal } from "./PosCustomizeModal";
 import { PosQuickWasteModal } from "./PosQuickWasteModal";
-import { getPendingOfflineOrders, flushOfflineOutbox, subscribeOfflineQueue } from "../../utils/posOfflineQueue";
+import { enqueueOfflineOrder, getPendingOfflineOrders, flushOfflineOutbox, subscribeOfflineQueue } from "../../utils/posOfflineQueue";
 
 interface MenuItem {
   id: string;
@@ -302,80 +302,94 @@ export const PosTerminal: React.FC<{ onNavigateBack?: () => void }> = ({ onNavig
     }
   });
   const [isSyncing, setIsSyncing] = useState(false);
+  const isSyncingRef = useRef(false);
 
-  // Subscribe to IndexedDB outbox queue changes
+  const readLegacyOfflineOrders = (): any[] => {
+    try {
+      const saved = localStorage.getItem("coffee_pos_offline_orders");
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
+  // Subscribe to IndexedDB outbox queue changes (merged with any legacy localStorage items)
   useEffect(() => {
-    const unsub = subscribeOfflineQueue(async (count) => {
+    const refreshMergedQueue = async () => {
       const pending = await getPendingOfflineOrders();
-      setOfflineQueue(pending.map((p) => p.payload));
+      const legacy = readLegacyOfflineOrders();
+      setOfflineQueue([...pending.map((p) => p.payload), ...legacy]);
+    };
+    const unsub = subscribeOfflineQueue(async () => {
+      await refreshMergedQueue();
     });
-    // Initial fetch
-    getPendingOfflineOrders().then((pending) => {
-      if (pending.length > 0) {
-        setOfflineQueue(pending.map((p) => p.payload));
-      }
-    });
+    void refreshMergedQueue();
     return () => unsub();
   }, []);
 
   // Sync offline orders to server when back online
   const syncOfflineOrders = async () => {
-    if (!navigator.onLine || isSyncing) return;
+    if (!navigator.onLine || isSyncingRef.current) return;
+    isSyncingRef.current = true;
     setIsSyncing(true);
     let successCount = 0;
 
-    // 1. Flush IndexedDB Outbox
     try {
-      const flushResult = await flushOfflineOutbox(async (payload) => {
-        const res = await authFetch("/api/pos/orders", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        if (res.ok) {
-          return { success: true };
-        }
-        const err = await res.json().catch(() => ({}));
-        return { success: false, error: err.error || "Gagal menyimpan pesanan" };
-      });
-      successCount += flushResult.syncedCount;
-    } catch (e) {
-      console.warn("Outbox flush warning:", e);
-    }
-
-    // 2. Flush legacy localStorage queue if any
-    try {
-      const saved = localStorage.getItem("coffee_pos_offline_orders");
-      const legacyOrders: any[] = saved ? JSON.parse(saved) : [];
-      const remainingLegacy: any[] = [];
-      for (const offlineOrder of legacyOrders) {
-        try {
+      // 1. Flush IndexedDB Outbox
+      try {
+        const flushResult = await flushOfflineOutbox(async (payload) => {
           const res = await authFetch("/api/pos/orders", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(offlineOrder),
+            body: JSON.stringify(payload),
           });
           if (res.ok) {
-            successCount++;
-          } else {
+            return { success: true };
+          }
+          const err = await res.json().catch(() => ({}));
+          return { success: false, error: err.error || "Gagal menyimpan pesanan" };
+        });
+        successCount += flushResult.syncedCount;
+      } catch (e) {
+        console.warn("Outbox flush warning:", e);
+      }
+
+      // 2. Flush legacy localStorage queue if any
+      let remainingLegacy: any[] = [];
+      try {
+        const legacyOrders = readLegacyOfflineOrders();
+        for (const offlineOrder of legacyOrders) {
+          try {
+            const res = await authFetch("/api/pos/orders", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(offlineOrder),
+            });
+            if (res.ok) {
+              successCount++;
+            } else {
+              remainingLegacy.push(offlineOrder);
+            }
+          } catch {
             remainingLegacy.push(offlineOrder);
           }
-        } catch {
-          remainingLegacy.push(offlineOrder);
         }
+        localStorage.setItem("coffee_pos_offline_orders", JSON.stringify(remainingLegacy));
+      } catch { }
+
+      // Update remaining count (IndexedDB + failed legacy items)
+      const remaining = await getPendingOfflineOrders();
+      setOfflineQueue([...remaining.map((r) => r.payload), ...remainingLegacy]);
+
+      if (successCount > 0) {
+        toast.success(`Berhasil menyinkronkan ${successCount} pesanan offline ke server database!`);
+        fetchActiveBillsCount();
+        syncData?.();
       }
-      localStorage.setItem("coffee_pos_offline_orders", JSON.stringify(remainingLegacy));
-    } catch { }
-
-    // Update remaining count
-    const remaining = await getPendingOfflineOrders();
-    setOfflineQueue(remaining.map((r) => r.payload));
-    setIsSyncing(false);
-
-    if (successCount > 0) {
-      toast.success(`Berhasil menyinkronkan ${successCount} pesanan offline ke server database!`);
-      fetchActiveBillsCount();
-      syncData?.();
+    } finally {
+      isSyncingRef.current = false;
+      setIsSyncing(false);
     }
   };
 
@@ -677,17 +691,15 @@ export const PosTerminal: React.FC<{ onNavigateBack?: () => void }> = ({ onNavig
         status: "OPEN",
       };
 
-      // Offline fallback check
+      // Offline fallback check (IndexedDB outbox)
       if (!navigator.onLine) {
         const dateStr = getLocalDateString().replace(/-/g, "");
         const randomSuffix = Math.floor(1000 + Math.random() * 9000);
         const receiptNo = `ORD-OFFLINE-${dateStr}-${randomSuffix}`;
-        const offlineOrder = { ...payload, id: crypto.randomUUID(), receiptNo, createdAt: new Date().toISOString() };
-        const updated = [...offlineQueue, offlineOrder];
-        setOfflineQueue(updated);
-        localStorage.setItem("coffee_pos_offline_orders", JSON.stringify(updated));
+        const offlineOrder = { ...payload, id: crypto.randomUUID(), receiptNo, orderNumber: receiptNo, createdAt: new Date().toISOString() };
+        await enqueueOfflineOrder(offlineOrder);
         toast.info(
-          `Mode Offline: Open Bill disimpan di memori tablet!\nNomor Pesanan: ${receiptNo} (${tableNumber || "Meja"})\nPesanan otomatis tersinkron saat internet online.`,
+          `Mode Offline: Open Bill disimpan di antrean offline!\nNomor Pesanan: ${receiptNo} (${tableNumber || "Meja"})\nPesanan otomatis tersinkron saat internet online.`,
           5500
         );
         setCart([]);

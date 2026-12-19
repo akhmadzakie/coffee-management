@@ -24,9 +24,11 @@ import {
   FileText,
   Download,
   PieChart,
+  CalendarClock,
 } from "lucide-react";
 import { ConnectedDevices } from "./ConnectedDevices";
 import { DataCleaningPanel } from "./DataCleaningPanel";
+import { GoogleDriveBackupPanel } from "./GoogleDriveBackupPanel";
 import { CustomSelect } from "./common/CustomSelect";
 import { CurrencyInput } from "./common/CurrencyInput";
 import { PaymentAccountMappingForm } from "./common/PaymentAccountMappingForm";
@@ -64,6 +66,9 @@ export const SettingsComponent = () => {
   const [profitShareReservePercent, setProfitShareReservePercent] = useState<number>(settings.profitShareReservePercent ?? 30);
   const [profitShareInvestorPercent, setProfitShareInvestorPercent] = useState<number>(settings.profitShareInvestorPercent ?? 0);
   const [ownerInitialCapital, setOwnerInitialCapital] = useState<string>(String(settings.ownerInitialCapital ?? 0));
+  const [bookClosingDueDay, setBookClosingDueDay] = useState<number>(settings.bookClosingDueDay ?? 5);
+  const [payrollCutoffDay, setPayrollCutoffDay] = useState<number>(settings.payrollCutoffDay ?? 0);
+  const [enableClosingReminder, setEnableClosingReminder] = useState<boolean>(settings.enableClosingReminder !== false);
   const [paymentAccountMapping, setPaymentAccountMapping] = useState<PaymentAccountMapping>(
     settings.paymentAccountMapping || {}
   );
@@ -92,6 +97,9 @@ export const SettingsComponent = () => {
     setProfitShareReservePercent(settings.profitShareReservePercent ?? 30);
     setProfitShareInvestorPercent(settings.profitShareInvestorPercent ?? 0);
     setOwnerInitialCapital(String(settings.ownerInitialCapital ?? 0));
+    setBookClosingDueDay(settings.bookClosingDueDay ?? 5);
+    setPayrollCutoffDay(settings.payrollCutoffDay ?? 0);
+    setEnableClosingReminder(settings.enableClosingReminder !== false);
     setPaymentAccountMapping(settings.paymentAccountMapping || {});
   }, [settings, hasEdited]);
 
@@ -144,6 +152,18 @@ export const SettingsComponent = () => {
       ownerInitialCapital: canEditProfitShare
         ? Math.max(0, Math.round(Number(ownerInitialCapital) || 0))
         : (settings.ownerInitialCapital ?? 0),
+      bookClosingDueDay: canEditProfitShare
+        ? Math.min(28, Math.max(1, Math.round(Number(bookClosingDueDay) || 5)))
+        : (settings.bookClosingDueDay ?? 5),
+      payrollCutoffDay: canEditProfitShare
+        ? (() => {
+            const c = Math.round(Number(payrollCutoffDay) || 0);
+            return c >= 1 && c <= 28 ? c : 0;
+          })()
+        : (settings.payrollCutoffDay ?? 0),
+      enableClosingReminder: canEditProfitShare
+        ? enableClosingReminder
+        : (settings.enableClosingReminder !== false),
       paymentAccountMapping,
     });
     setHasEdited(false);
@@ -828,6 +848,97 @@ export const SettingsComponent = () => {
               </div>
             </div>
 
+            {/* Jadwal Tutup Buku & Cut-Off Penggajian */}
+            <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-sky-50 dark:bg-sky-500/15 border border-sky-200 dark:border-sky-500/30 flex items-center justify-center text-sky-700 dark:text-sky-300">
+                  <CalendarClock className="w-4 h-4" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    Jadwal Tutup Buku &amp; Cut-Off Penggajian
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Atur batas tanggal tutup buku bulan sebelumnya dan tanggal cut-off acuan absensi/payroll.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Tanggal Jatuh Tempo Tutup Buku
+                  </label>
+                  <CustomSelect
+                    disabled={!(isSuperAdmin || isManager)}
+                    value={String(bookClosingDueDay)}
+                    onChange={(val) => {
+                      setHasEdited(true);
+                      setBookClosingDueDay(Math.min(28, Math.max(1, Math.round(Number(val) || 5))));
+                    }}
+                    options={Array.from({ length: 28 }, (_, idx) => {
+                      const d = idx + 1;
+                      return {
+                        value: String(d),
+                        label: d === 5 ? `Tgl ${d} bulan berikutnya (Disarankan)` : `Tgl ${d} bulan berikutnya`,
+                      };
+                    })}
+                    placeholder="Pilih tanggal jatuh tempo"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Tanggal Cut-Off Absensi &amp; Payroll
+                  </label>
+                  <CustomSelect
+                    disabled={!(isSuperAdmin || isManager)}
+                    value={String(payrollCutoffDay)}
+                    onChange={(val) => {
+                      setHasEdited(true);
+                      const num = Math.round(Number(val) || 0);
+                      setPayrollCutoffDay(num >= 1 && num <= 28 ? num : 0);
+                    }}
+                    options={[
+                      { value: "0", label: "Akhir Bulan (Tgl 28–31)" },
+                      ...Array.from({ length: 28 }, (_, idx) => {
+                        const d = idx + 1;
+                        return { value: String(d), label: `Tgl ${d} setiap bulan` };
+                      }),
+                    ]}
+                    placeholder="Pilih tanggal cut-off"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    Aktifkan Pengingat Tutup Buku Otomatis
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Tampilkan banner pengingat di Dashboard Finance, Manager, dan Laporan Keuangan jika bulan lalu belum dikunci.
+                  </p>
+                </div>
+                <label className={`relative inline-flex items-center shrink-0 ${!(isSuperAdmin || isManager) ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}>
+                  <input
+                    type="checkbox"
+                    disabled={!(isSuperAdmin || isManager)}
+                    checked={enableClosingReminder}
+                    onChange={(e) => {
+                      setHasEdited(true);
+                      setEnableClosingReminder(e.target.checked);
+                    }}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-slate-200 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-brand-600"></div>
+                </label>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                Periode laporan keuangan tetap mengikuti <strong>1 bulan kalender penuh</strong> agar cocok dengan mutasi rekening bank dan laporan pajak. Penutupan buku tetap dilakukan manual setelah memeriksa 4 checklist kesiapan (opname, settlement non-tunai, payroll, dan PO bahan).
+              </div>
+            </div>
+
             {/* Rekening Default Rekap Omzet & Metode Pembayaran */}
             <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
               <div className="flex items-center gap-2">
@@ -1068,6 +1179,9 @@ export const SettingsComponent = () => {
             : "Save Settings"}
         </button>
       </div>
+
+      {/* Super Admin Google Drive Automated Backup (Opsi B) */}
+      {isSuperAdmin && <GoogleDriveBackupPanel />}
 
       {/* Super Admin Data Cleaning & Client Setup */}
       {isSuperAdmin && <DataCleaningPanel />}
