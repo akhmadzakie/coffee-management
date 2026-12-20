@@ -82,6 +82,10 @@ import {
   normalizeBookClosingConfig,
   formatPayrollCutoffLabel,
   evaluateBookClosingReminder,
+  normalizeOjolPricingConfig,
+  calculateRecommendedOjolPrice,
+  resolveVariantOjolPrice,
+  computeOjolNetMarginMetrics,
 } from "../src/utils/financeMetrics";
 import {
   sanitizeIngredientRecord,
@@ -7709,6 +7713,95 @@ test("58a. analyzeSelectTriggerClasses mengabaikan prefix varian dark:/hover: ag
   );
   assert.strictEqual(lightWithDarkVariants.isDarkTrigger, false);
   assert.strictEqual(lightWithDarkVariants.hasCustomTextColor, false);
+});
+
+console.log("\n[Suite 59] Integrated Ojol Pricing Helpers...");
+
+test("59a. normalizeOjolPricingConfig & calculateRecommendedOjolPrice menghitung markup komisi & pembulatan ke atas", () => {
+  assert.deepStrictEqual(normalizeOjolPricingConfig(undefined), {
+    ojolCommissionPercent: 20,
+    ojolExtraFeeAmount: 1000,
+    ojolPriceRounding: 500,
+  });
+  assert.deepStrictEqual(
+    normalizeOjolPricingConfig({
+      ojolCommissionPercent: 80,
+      ojolExtraFeeAmount: -500,
+      ojolPriceRounding: 750,
+    }),
+    {
+      ojolCommissionPercent: 50,
+      ojolExtraFeeAmount: 0,
+      ojolPriceRounding: 500,
+    }
+  );
+  // (25000 + 1000) / 0.8 = 32500
+  assert.strictEqual(
+    calculateRecommendedOjolPrice({
+      dineInPrice: 25000,
+      commissionPercent: 20,
+      extraFeeAmount: 1000,
+      roundingStep: 500,
+    }),
+    32500
+  );
+  assert.strictEqual(
+    calculateRecommendedOjolPrice({
+      dineInPrice: 25000,
+      commissionPercent: 20,
+      extraFeeAmount: 1000,
+      roundingStep: 1000,
+    }),
+    33000
+  );
+  assert.strictEqual(
+    calculateRecommendedOjolPrice({
+      dineInPrice: 0,
+      commissionPercent: 20,
+      extraFeeAmount: 1000,
+      roundingStep: 500,
+    }),
+    0
+  );
+});
+
+test("59b. resolveVariantOjolPrice & computeOjolNetMarginMetrics menangani AUTO vs MANUAL dan deteksi rugi", () => {
+  const cfg = normalizeOjolPricingConfig({
+    ojolCommissionPercent: 20,
+    ojolExtraFeeAmount: 1000,
+    ojolPriceRounding: 500,
+  });
+  assert.strictEqual(
+    resolveVariantOjolPrice({ price: 25000, onlinePriceMode: "AUTO" }, cfg),
+    32500
+  );
+  assert.strictEqual(
+    resolveVariantOjolPrice(
+      { price: 25000, onlinePrice: 29900, onlinePriceMode: "MANUAL" },
+      cfg
+    ),
+    29900
+  );
+  const okMetrics = computeOjolNetMarginMetrics({
+    ojolPrice: 32500,
+    hpp: 8000,
+    commissionPercent: 20,
+    extraFeeAmount: 1000,
+  });
+  assert.strictEqual(okMetrics.commissionAmount, 6500);
+  assert.strictEqual(okMetrics.netPayout, 25000);
+  assert.strictEqual(okMetrics.netProfit, 17000);
+  assert.strictEqual(okMetrics.isLoss, false);
+
+  const lossMetrics = computeOjolNetMarginMetrics({
+    ojolPrice: 15000,
+    hpp: 12000,
+    commissionPercent: 20,
+    extraFeeAmount: 1000,
+  });
+  assert.strictEqual(lossMetrics.netPayout, 11000);
+  assert.strictEqual(lossMetrics.netProfit, -1000);
+  assert.strictEqual(lossMetrics.isLoss, true);
 });
 
 // -------------------------------------------------------------

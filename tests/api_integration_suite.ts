@@ -181,8 +181,8 @@ async function runTests() {
       "GD status does not expose encrypted secret fields"
     );
 
-    // 3b. Book closing & payroll cut-off settings round-trip
-    console.log("\n[3b] Book closing & payroll cut-off settings round-trip");
+    // 3b. Book closing, payroll cut-off & Ojol pricing settings round-trip
+    console.log("\n[3b] Book closing, payroll cut-off & Ojol pricing settings round-trip");
     const saveBookCfg = await apiRequest("/api/sync", {
       method: "POST",
       token: adminToken,
@@ -191,17 +191,27 @@ async function runTests() {
           bookClosingDueDay: 7,
           payrollCutoffDay: 25,
           enableClosingReminder: false,
+          ojolCommissionPercent: 22.5,
+          ojolExtraFeeAmount: 1500,
+          ojolPriceRounding: 1000,
         },
       }),
     });
-    assertEqual(saveBookCfg.status, 200, "Save bookClosingConfig via sync returns 200");
+    assertEqual(saveBookCfg.status, 200, "Save bookClosingConfig & ojolPricingConfig via sync returns 200");
     const checkBookCfg = await apiRequest("/api/sync", { token: adminToken });
     assertEqual(checkBookCfg.json?.settings?.bookClosingDueDay, 7, "bookClosingDueDay persisted (7)");
     assertEqual(checkBookCfg.json?.settings?.payrollCutoffDay, 25, "payrollCutoffDay persisted (25)");
     assertEqual(checkBookCfg.json?.settings?.enableClosingReminder, false, "enableClosingReminder persisted (false)");
+    assertEqual(checkBookCfg.json?.settings?.ojolCommissionPercent, 22.5, "ojolCommissionPercent persisted (22.5)");
+    assertEqual(checkBookCfg.json?.settings?.ojolExtraFeeAmount, 1500, "ojolExtraFeeAmount persisted (1500)");
+    assertEqual(checkBookCfg.json?.settings?.ojolPriceRounding, 1000, "ojolPriceRounding persisted (1000)");
     assert(
       !checkBookCfg.json?.settings?.divisionKpiBonusTarget?.__bookClosingConfig,
       "__bookClosingConfig stripped from divisionKpiBonusTarget"
+    );
+    assert(
+      !checkBookCfg.json?.settings?.divisionKpiBonusTarget?.__ojolPricingConfig,
+      "__ojolPricingConfig stripped from divisionKpiBonusTarget"
     );
 
     // 4. Generic CRUD blocked tables

@@ -9,6 +9,11 @@ import { CurrencyInput } from "./common/CurrencyInput";
 import { formatCurrency } from "../utils/format";
 import { buildMenuImportPlan } from "../utils/importHelpers";
 import {
+  computeOjolNetMarginMetrics,
+  normalizeOjolPricingConfig,
+  resolveVariantOjolPrice,
+} from "../utils/financeMetrics";
+import {
   applyDeleteMenuCategory,
   applyRenameMenuCategory,
   buildMenuCategoriesSettingsMap,
@@ -477,6 +482,8 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ onNavigate }) =>
     return Array.from(set);
   }, [settings?.menuCategories, products]);
 
+  const ojolConfig = useMemo(() => normalizeOjolPricingConfig(settings), [settings]);
+
   const flattenedMenuExport = useMemo(() => {
     const editRows: Record<string, any>[] = [];
     const cleanExportRows: Record<string, any>[] = [];
@@ -487,6 +494,7 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ onNavigate }) =>
       for (const v of vars) {
         const hpp = Math.round(Number(v.estimatedHpp) || 0);
         const price = Math.round(Number(v.price) || 0);
+        const onlinePrice = resolveVariantOjolPrice(v, ojolConfig);
         const marginPct = price > 0 ? Math.max(-1, Math.min(1, (price - hpp) / price)) : 0;
         const baseObj = {
           id: `${p.id}::${v.id}`,
@@ -497,6 +505,7 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ onNavigate }) =>
           "Nama Varian": v.name,
           SKU: v.sku || "",
           "Harga Jual": price,
+          "Harga Ojol": onlinePrice,
           "Biaya Kemasan": Math.round(Number(v.packagingCost) || 0),
           "Status Aktif": p.isActive && v.isAvailable !== false ? "AKTIF" : "NONAKTIF",
           Deskripsi: p.description || "",
@@ -510,7 +519,7 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ onNavigate }) =>
       }
     }
     return { editRows, cleanExportRows };
-  }, [products]);
+  }, [products, ojolConfig]);
 
   const handleImportProducts = (data: any[]) => {
     if (isReadOnly || userRole === "LEADER") {
@@ -572,6 +581,7 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ onNavigate }) =>
               "Nama Varian",
               "SKU",
               "Harga Jual",
+              "Harga Ojol",
               "Biaya Kemasan",
               "Status Aktif",
               "Deskripsi",
@@ -584,6 +594,7 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ onNavigate }) =>
               "Iced 16oz",
               "KOPI-AREN-16",
               "22000",
+              "29000",
               "1000",
               "AKTIF",
               "Espresso house blend dengan susu segar dan gula aren",
@@ -597,6 +608,7 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ onNavigate }) =>
               "Nama Varian",
               "SKU",
               "Harga Jual",
+              "Harga Ojol",
               "Estimasi HPP",
               "Margin (%)",
               "Biaya Kemasan",
@@ -611,11 +623,13 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ onNavigate }) =>
             }}
             templateColumnTypes={{
               "Harga Jual": "integer",
+              "Harga Ojol": "integer",
               "Biaya Kemasan": "integer",
             }}
             templateFormats={{
               SKU: "text",
               "Harga Jual": "currency",
+              "Harga Ojol": "currency",
               "Estimasi HPP": "currency",
               "Margin (%)": "percent",
               "Biaya Kemasan": "currency",
@@ -623,7 +637,8 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ onNavigate }) =>
             templateHints={{
               Divisi: "Pilih BAR, KITCHEN, atau BAKER",
               "Nama Menu": "Untuk menu multi-varian, ulangi Nama Menu di baris berbeda dengan Nama Varian berbeda",
-              "Harga Jual": "Harga jual resmi dalam Rupiah (bilangan bulat)",
+              "Harga Jual": "Harga jual resmi kedai dalam Rupiah (bilangan bulat)",
+              "Harga Ojol": "Opsional — kosongkan/0 untuk ikut rumus global Pengaturan",
               SKU: "Kode SKU opsional (format teks)",
             }}
             templateInstructions={[
@@ -1063,8 +1078,21 @@ export const MenuManagement: React.FC<MenuManagementProps> = ({ onNavigate }) =>
                             </div>
 
                             <div className="text-right shrink-0">
-                              <span className="font-black text-sm text-slate-900 font-mono">
+                              <span className="font-black text-sm text-slate-900 dark:text-slate-100 font-mono tabular-nums block">
                                 {formatCurrency(variant.price)}
+                              </span>
+                              <span
+                                className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-500/30 font-mono tabular-nums"
+                                title={
+                                  variant.onlinePriceMode === "MANUAL"
+                                    ? "Harga Ojol khusus (Manual)"
+                                    : `Harga Ojol otomatis (Komisi ${ojolConfig.ojolCommissionPercent}% + ${formatCurrency(ojolConfig.ojolExtraFeeAmount)})`
+                                }
+                              >
+                                Ojol: {formatCurrency(resolveVariantOjolPrice(variant, ojolConfig))}
+                                <span className="font-sans text-[9px] opacity-80">
+                                  {variant.onlinePriceMode === "MANUAL" ? "Custom" : "Auto"}
+                                </span>
                               </span>
                               <div
                                 className={`text-[10px] font-bold tabular-nums ${
@@ -1944,6 +1972,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   onClose,
   onSave,
 }) => {
+  const { settings } = useStore();
+  const ojolConfig = useMemo(() => normalizeOjolPricingConfig(settings), [settings]);
+
   const buildDefaultVariant = (div: ProductDivision): ProductVariant => ({
     id: `var-${Date.now()}-1`,
     productId: product?.id || "",
@@ -2179,6 +2210,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     const cleanedVariants = variants.map((v) => ({
       ...v,
       name: v.name.trim() || "Reguler",
+      onlinePriceMode: (v.onlinePriceMode === "MANUAL" ? "MANUAL" : "AUTO") as "AUTO" | "MANUAL",
+      onlinePrice:
+        v.onlinePriceMode === "MANUAL" && Number(v.onlinePrice) > 0
+          ? Math.round(Number(v.onlinePrice))
+          : resolveVariantOjolPrice(v, ojolConfig),
       recipe: mergeDuplicateRecipeIngredients(v.recipe || []),
     }));
 
@@ -2535,6 +2571,91 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         />
                       </div>
                     </div>
+
+                    {/* Harga Ojol (Auto mengikuti rumus Pengaturan / Manual) */}
+                    {(() => {
+                      const isManualOjol = v.onlinePriceMode === "MANUAL";
+                      const effectiveOjol = resolveVariantOjolPrice(v, ojolConfig);
+                      const ojolMetrics = computeOjolNetMarginMetrics({
+                        ojolPrice: effectiveOjol,
+                        hpp: estHpp,
+                        commissionPercent: ojolConfig.ojolCommissionPercent,
+                        extraFeeAmount: ojolConfig.ojolExtraFeeAmount,
+                      });
+                      return (
+                        <div className="p-2.5 rounded-xl bg-amber-50/50 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                              Harga Ojol:
+                            </span>
+                            <div className="inline-flex rounded-lg p-0.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateVariant(idx, {
+                                    onlinePriceMode: "AUTO",
+                                    onlinePrice: undefined,
+                                  })
+                                }
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold cursor-pointer transition ${
+                                  !isManualOjol
+                                    ? "bg-brand-600 text-white"
+                                    : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+                                }`}
+                              >
+                                Auto
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateVariant(idx, {
+                                    onlinePriceMode: "MANUAL",
+                                    onlinePrice: effectiveOjol,
+                                  })
+                                }
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold cursor-pointer transition ${
+                                  isManualOjol
+                                    ? "bg-amber-600 text-white"
+                                    : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+                                }`}
+                              >
+                                Manual
+                              </button>
+                            </div>
+                            {isManualOjol ? (
+                              <div className="w-32">
+                                <CurrencyInput
+                                  value={v.onlinePrice || 0}
+                                  onValueChange={(_, num) =>
+                                    handleUpdateVariant(idx, {
+                                      onlinePriceMode: "MANUAL",
+                                      onlinePrice: Math.max(0, Math.round(num)),
+                                    })
+                                  }
+                                  className="w-full px-2.5 py-1 bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-500/40 rounded-lg text-xs font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                                />
+                              </div>
+                            ) : (
+                              <span className="font-mono tabular-nums font-black text-xs text-brand-700 dark:text-brand-300">
+                                {formatCurrency(effectiveOjol)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-600 dark:text-slate-300 font-medium tabular-nums">
+                            Cair bersih: <strong>{formatCurrency(ojolMetrics.netPayout)}</strong> · Laba:{" "}
+                            <strong
+                              className={
+                                ojolMetrics.isLoss
+                                  ? "text-rose-700 dark:text-rose-300"
+                                  : "text-emerald-700 dark:text-emerald-300"
+                              }
+                            >
+                              {formatCurrency(ojolMetrics.netProfit)}
+                            </strong>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>

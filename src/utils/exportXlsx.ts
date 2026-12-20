@@ -20,7 +20,9 @@ import {
   computeRevenueCategoryBreakdown,
   getSaleTransactionAmount,
   isNonOperationalCashTransaction,
+  normalizeOjolPricingConfig,
   parseBankStatementAmount,
+  resolveVariantOjolPrice,
   type OwnerEquityHistoryResult,
 } from "./financeMetrics";
 import { DEFAULT_STORE_TIMEZONE, getLocalDateString } from "./dateUtils";
@@ -1495,6 +1497,7 @@ export const exportMenuCatalogToXlsx = async ({
   periodLabel: string;
 }) => {
   const brandName = settings.brandName || "Julia's • Specialty Room • Coffee • Eatery";
+  const ojolConfig = normalizeOjolPricingConfig(settings);
   const rows = products.flatMap((p) => {
     const vars =
       Array.isArray(p.variants) && p.variants.length > 0
@@ -1502,6 +1505,7 @@ export const exportMenuCatalogToXlsx = async ({
         : [{ id: "-", productId: p.id, name: "Reguler", sku: "", price: 0, estimatedHpp: 0, packagingCost: 0, isAvailable: p.isActive }];
     return vars.map((v) => {
       const price = Math.round(Number(v.price) || 0);
+      const ojolPrice = resolveVariantOjolPrice(v, ojolConfig);
       const hpp = Math.round(Number(v.estimatedHpp) || 0);
       const marginPct = price > 0 ? Math.max(-1, Math.min(1, (price - hpp) / price)) : 0;
       return [
@@ -1512,6 +1516,7 @@ export const exportMenuCatalogToXlsx = async ({
         v.name,
         v.sku || "-",
         price,
+        ojolPrice,
         hpp,
         marginPct,
         p.isActive && v.isAvailable !== false ? "AKTIF" : "NONAKTIF",
@@ -1535,6 +1540,7 @@ export const exportMenuCatalogToXlsx = async ({
           "Varian",
           "SKU",
           "Harga Jual (Rp)",
+          "Harga Ojol (Rp)",
           "Estimasi HPP (Rp)",
           "Margin (%)",
           "Status",
@@ -1547,6 +1553,7 @@ export const exportMenuCatalogToXlsx = async ({
           "text",
           "text",
           "text",
+          "currency",
           "currency",
           "currency",
           "percent",

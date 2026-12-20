@@ -422,6 +422,9 @@ export interface Settings {
   bookClosingDueDay?: number;
   payrollCutoffDay?: number;
   enableClosingReminder?: boolean;
+  ojolCommissionPercent?: number;
+  ojolExtraFeeAmount?: number;
+  ojolPriceRounding?: number;
   autoSeedDisabled?: boolean;
   lastCleanedAt?: string | null;
 }
@@ -565,6 +568,8 @@ export interface ProductVariant {
   name: string; // e.g. "Hot 8oz", "Iced 16oz", "Botol 1L", "Single", "Double"
   sku?: string;
   price: number; // Harga jual resmi (Rupiah integer)
+  onlinePrice?: number; // Harga jual Ojol (Rupiah integer, dipakai saat MANUAL atau referensi)
+  onlinePriceMode?: "AUTO" | "MANUAL"; // default "AUTO" (mengikuti rumus global Pengaturan)
   recipeId?: string | null;
   recipe?: RecipeIngredient[]; // Takaran bahan spesifik varian ini
   packagingCost?: number;

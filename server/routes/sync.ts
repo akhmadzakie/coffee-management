@@ -22,6 +22,7 @@ import {
 import {
   normalizeProfitSharePercentages,
   normalizeBookClosingConfig,
+  normalizeOjolPricingConfig,
   recoverOrphanCashAccountsAndCategories,
 } from "../../src/utils/financeMetrics.ts";
 import { DEFAULT_STORE_TIMEZONE } from "../../src/utils/dateUtils.ts";
@@ -310,6 +311,14 @@ export function registerSyncRoutes(app: express.Express, ctx: ServerContext) {
           }
         );
         delete rawDivObj.__bookClosingConfig;
+        const offOjolPricingCfg = normalizeOjolPricingConfig(
+          rawDivObj.__ojolPricingConfig || {
+            ojolCommissionPercent: rawSettings?.ojolCommissionPercent,
+            ojolExtraFeeAmount: rawSettings?.ojolExtraFeeAmount,
+            ojolPriceRounding: rawSettings?.ojolPriceRounding,
+          }
+        );
+        delete rawDivObj.__ojolPricingConfig;
         const offPaymentAccountMapping = sanitizePaymentAccountMapping(
           rawDivObj.__paymentAccountMapping || rawSettings?.paymentAccountMapping
         );
@@ -379,6 +388,9 @@ export function registerSyncRoutes(app: express.Express, ctx: ServerContext) {
             bookClosingDueDay: offBookClosingCfg.bookClosingDueDay,
             payrollCutoffDay: offBookClosingCfg.payrollCutoffDay,
             enableClosingReminder: offBookClosingCfg.enableClosingReminder,
+            ojolCommissionPercent: offOjolPricingCfg.ojolCommissionPercent,
+            ojolExtraFeeAmount: offOjolPricingCfg.ojolExtraFeeAmount,
+            ojolPriceRounding: offOjolPricingCfg.ojolPriceRounding,
             autoSeedDisabled: offlineCleaningMeta.autoSeedDisabled,
             lastCleanedAt: offlineCleaningMeta.lastCleanedAt,
           },
@@ -753,6 +765,14 @@ export function registerSyncRoutes(app: express.Express, ctx: ServerContext) {
         }
       );
       delete rawDivTarget.__bookClosingConfig;
+      const ojolPricingCfg = normalizeOjolPricingConfig(
+        rawDivTarget.__ojolPricingConfig || {
+          ojolCommissionPercent: rawSettings.ojolCommissionPercent,
+          ojolExtraFeeAmount: rawSettings.ojolExtraFeeAmount,
+          ojolPriceRounding: rawSettings.ojolPriceRounding,
+        }
+      );
+      delete rawDivTarget.__ojolPricingConfig;
 
       const cleaningMeta = extractCleaningMetaFromSettings({
         divisionKpiBonusTarget: rawDivTarget,
@@ -790,6 +810,9 @@ export function registerSyncRoutes(app: express.Express, ctx: ServerContext) {
         bookClosingDueDay: bookClosingCfg.bookClosingDueDay,
         payrollCutoffDay: bookClosingCfg.payrollCutoffDay,
         enableClosingReminder: bookClosingCfg.enableClosingReminder,
+        ojolCommissionPercent: ojolPricingCfg.ojolCommissionPercent,
+        ojolExtraFeeAmount: ojolPricingCfg.ojolExtraFeeAmount,
+        ojolPriceRounding: ojolPricingCfg.ojolPriceRounding,
         autoSeedDisabled: cleaningMeta.autoSeedDisabled,
         lastCleanedAt: cleaningMeta.lastCleanedAt,
         monthlyRevenueTarget: Number(rawSettings.monthlyRevenueTarget ?? 150000000),

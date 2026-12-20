@@ -6,7 +6,12 @@ import { formatCurrency } from "../utils/format";
 import { authFetch } from "../utils/authHeaders";
 import { CustomSelect } from "./common/CustomSelect";
 import { CurrencyInput } from "./common/CurrencyInput";
-import { calculateHppWithOverheadPercentage } from "../utils/financeMetrics";
+import {
+  calculateHppWithOverheadPercentage,
+  calculateRecommendedOjolPrice,
+  computeOjolNetMarginMetrics,
+  normalizeOjolPricingConfig,
+} from "../utils/financeMetrics";
 import {
   getDivisionMenuCategories,
   isPackagingIngredient,
@@ -2246,6 +2251,80 @@ Format jawaban dengan markdown rapi dan angka-angka yang jelas.`;
                     Gunakan Harga Rekomendasi Ini
                   </button>
                 </div>
+
+                {/* Simulasi Harga & Margin Ojol */}
+                {(() => {
+                  const ojolCfg = normalizeOjolPricingConfig(settings);
+                  const ojolPrice = calculateRecommendedOjolPrice({
+                    dineInPrice: targetSellingPrice,
+                    commissionPercent: ojolCfg.ojolCommissionPercent,
+                    extraFeeAmount: ojolCfg.ojolExtraFeeAmount,
+                    roundingStep: ojolCfg.ojolPriceRounding,
+                  });
+                  const ojolMetrics = computeOjolNetMarginMetrics({
+                    ojolPrice,
+                    hpp: totalHpp,
+                    commissionPercent: ojolCfg.ojolCommissionPercent,
+                    extraFeeAmount: ojolCfg.ojolExtraFeeAmount,
+                  });
+                  return (
+                    <div className="p-4 rounded-2xl bg-gradient-to-br from-amber-50/60 via-white to-white dark:from-amber-500/15 dark:via-slate-900 dark:to-slate-900 border border-amber-200/80 dark:border-amber-500/30 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-slate-900 dark:text-slate-100">
+                          Simulasi Harga &amp; Margin Ojol
+                        </span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30 tabular-nums">
+                          Komisi {ojolCfg.ojolCommissionPercent}% + {formatCurrency(ojolCfg.ojolExtraFeeAmount)}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-[11px]">
+                        <div className="p-2.5 rounded-xl bg-white dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700">
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                            Rekomendasi Harga Ojol
+                          </span>
+                          <strong className="font-mono tabular-nums text-sm text-brand-700 dark:text-brand-300">
+                            {formatCurrency(ojolMetrics.ojolPrice)}
+                          </strong>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-white dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700">
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                            Potongan Komisi + Ekstra
+                          </span>
+                          <strong className="font-mono tabular-nums text-sm text-rose-700 dark:text-rose-300">
+                            -{formatCurrency(ojolMetrics.commissionAmount + ojolMetrics.extraFeeAmount)}
+                          </strong>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-white dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700">
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                            Cair Bersih ke Bank
+                          </span>
+                          <strong className="font-mono tabular-nums text-sm text-slate-900 dark:text-slate-100">
+                            {formatCurrency(ojolMetrics.netPayout)}
+                          </strong>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-white dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700">
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                            Laba Bersih Ojol
+                          </span>
+                          <strong
+                            className={`font-mono tabular-nums text-sm ${
+                              ojolMetrics.isLoss
+                                ? "text-rose-700 dark:text-rose-300"
+                                : "text-emerald-700 dark:text-emerald-300"
+                            }`}
+                          >
+                            {ojolMetrics.netProfit >= 0
+                              ? `+${formatCurrency(ojolMetrics.netProfit)}`
+                              : formatCurrency(ojolMetrics.netProfit)}
+                          </strong>
+                        </div>
+                      </div>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        Margin bersih Ojol: <strong>{ojolMetrics.netMarginPercent.toFixed(1)}%</strong> · Food Cost efektif: <strong>{ojolMetrics.effectiveFoodCostPercent.toFixed(1)}%</strong>
+                      </p>
+                    </div>
+                  );
+                })()}
 
                 {/* Proyeksi Penjualan Harian & Bulanan */}
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">

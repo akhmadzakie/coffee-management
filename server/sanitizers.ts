@@ -12,7 +12,7 @@ import {
   resolveGeminiApiKeyForSave,
   getLocalPeriodFromTimestamp,
 } from "../src/utils/syncSanitizers.ts";
-import { normalizeProfitSharePercentages, normalizeBookClosingConfig } from "../src/utils/financeMetrics.ts";
+import { normalizeProfitSharePercentages, normalizeBookClosingConfig, normalizeOjolPricingConfig } from "../src/utils/financeMetrics.ts";
 import { getLocalDateString } from "../src/utils/dateUtils.ts";
 import { extractCleaningMetaFromSettings } from "../src/utils/dataCleaning.ts";
 import { sanitizePaymentAccountMapping } from "../src/utils/paymentRouting.ts";
@@ -480,6 +480,34 @@ export const sanitizeSettings = (
     });
   } else if (!isPrivilegedRole && existingDivObj.__bookClosingConfig !== undefined) {
     divTarget.__bookClosingConfig = existingDivObj.__bookClosingConfig;
+  }
+
+  if (
+    isPrivilegedRole &&
+    (st?.ojolCommissionPercent !== undefined ||
+      st?.ojolExtraFeeAmount !== undefined ||
+      st?.ojolPriceRounding !== undefined ||
+      divTarget.__ojolPricingConfig !== undefined ||
+      existingDivObj.__ojolPricingConfig !== undefined)
+  ) {
+    const existingOjolCfg =
+      divTarget.__ojolPricingConfig || existingDivObj.__ojolPricingConfig || {};
+    divTarget.__ojolPricingConfig = normalizeOjolPricingConfig({
+      ojolCommissionPercent:
+        st?.ojolCommissionPercent !== undefined
+          ? st.ojolCommissionPercent
+          : existingOjolCfg.ojolCommissionPercent,
+      ojolExtraFeeAmount:
+        st?.ojolExtraFeeAmount !== undefined
+          ? st.ojolExtraFeeAmount
+          : existingOjolCfg.ojolExtraFeeAmount,
+      ojolPriceRounding:
+        st?.ojolPriceRounding !== undefined
+          ? st.ojolPriceRounding
+          : existingOjolCfg.ojolPriceRounding,
+    });
+  } else if (!isPrivilegedRole && existingDivObj.__ojolPricingConfig !== undefined) {
+    divTarget.__ojolPricingConfig = existingDivObj.__ojolPricingConfig;
   }
 
   const existingCleaningMeta = extractCleaningMetaFromSettings(existingRow);

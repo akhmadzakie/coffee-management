@@ -25,6 +25,7 @@ import {
   Download,
   PieChart,
   CalendarClock,
+  Bike,
 } from "lucide-react";
 import { ConnectedDevices } from "./ConnectedDevices";
 import { DataCleaningPanel } from "./DataCleaningPanel";
@@ -33,6 +34,12 @@ import { CustomSelect } from "./common/CustomSelect";
 import { CurrencyInput } from "./common/CurrencyInput";
 import { PaymentAccountMappingForm } from "./common/PaymentAccountMappingForm";
 import { DEFAULT_BRAND_LOGO_SETTING, isCustomBrandLogo, resolveBrandLogo } from "../utils/brandLogo";
+import {
+  calculateRecommendedOjolPrice,
+  computeOjolNetMarginMetrics,
+  normalizeOjolPricingConfig,
+} from "../utils/financeMetrics";
+import { formatCurrency } from "../utils/format";
 import type { PaymentAccountMapping } from "../types";
 
 export const SettingsComponent = () => {
@@ -69,6 +76,9 @@ export const SettingsComponent = () => {
   const [bookClosingDueDay, setBookClosingDueDay] = useState<number>(settings.bookClosingDueDay ?? 5);
   const [payrollCutoffDay, setPayrollCutoffDay] = useState<number>(settings.payrollCutoffDay ?? 0);
   const [enableClosingReminder, setEnableClosingReminder] = useState<boolean>(settings.enableClosingReminder !== false);
+  const [ojolCommissionPercent, setOjolCommissionPercent] = useState<number>(settings.ojolCommissionPercent ?? 20);
+  const [ojolExtraFeeAmount, setOjolExtraFeeAmount] = useState<string>(String(settings.ojolExtraFeeAmount ?? 1000));
+  const [ojolPriceRounding, setOjolPriceRounding] = useState<number>(settings.ojolPriceRounding ?? 500);
   const [paymentAccountMapping, setPaymentAccountMapping] = useState<PaymentAccountMapping>(
     settings.paymentAccountMapping || {}
   );
@@ -100,6 +110,9 @@ export const SettingsComponent = () => {
     setBookClosingDueDay(settings.bookClosingDueDay ?? 5);
     setPayrollCutoffDay(settings.payrollCutoffDay ?? 0);
     setEnableClosingReminder(settings.enableClosingReminder !== false);
+    setOjolCommissionPercent(settings.ojolCommissionPercent ?? 20);
+    setOjolExtraFeeAmount(String(settings.ojolExtraFeeAmount ?? 1000));
+    setOjolPriceRounding(settings.ojolPriceRounding ?? 500);
     setPaymentAccountMapping(settings.paymentAccountMapping || {});
   }, [settings, hasEdited]);
 
@@ -164,6 +177,15 @@ export const SettingsComponent = () => {
       enableClosingReminder: canEditProfitShare
         ? enableClosingReminder
         : (settings.enableClosingReminder !== false),
+      ...normalizeOjolPricingConfig(
+        canEditProfitShare
+          ? {
+              ojolCommissionPercent,
+              ojolExtraFeeAmount: Number(ojolExtraFeeAmount) || 0,
+              ojolPriceRounding,
+            }
+          : settings
+      ),
       paymentAccountMapping,
     });
     setHasEdited(false);
@@ -937,6 +959,109 @@ export const SettingsComponent = () => {
               <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
                 Periode laporan keuangan tetap mengikuti <strong>1 bulan kalender penuh</strong> agar cocok dengan mutasi rekening bank dan laporan pajak. Penutupan buku tetap dilakukan manual setelah memeriksa 4 checklist kesiapan (opname, settlement non-tunai, payroll, dan PO bahan).
               </div>
+            </div>
+
+            {/* Aturan Harga Ojol (GoFood / GrabFood / ShopeeFood) */}
+            <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 flex items-center justify-center text-amber-700 dark:text-amber-300">
+                  <Bike className="w-4 h-4" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    Aturan Harga Ojol (GoFood / GrabFood / ShopeeFood)
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Rumus otomatis ini dipakai di Kalkulator HPP, Katalog Menu, Export Excel, dan input Penjualan Produk Ojol.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Komisi Platform Ojol (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    step={0.5}
+                    disabled={!(isSuperAdmin || isManager)}
+                    value={ojolCommissionPercent}
+                    onChange={(e) => {
+                      setHasEdited(true);
+                      const v = Math.min(50, Math.max(0, Number(e.target.value) || 0));
+                      setOjolCommissionPercent(Math.round(v * 10) / 10);
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 rounded-xl text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 outline-none disabled:opacity-60 disabled:cursor-not-allowed"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Biaya Kemasan / Layanan Ekstra (Rp)
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xs">
+                      Rp
+                    </span>
+                    <CurrencyInput
+                      disabled={!(isSuperAdmin || isManager)}
+                      value={ojolExtraFeeAmount}
+                      onValueChange={(raw) => {
+                        setHasEdited(true);
+                        setOjolExtraFeeAmount(raw);
+                      }}
+                      placeholder="1000"
+                      className="w-full pl-9 pr-3 py-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 rounded-xl text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 outline-none disabled:opacity-60 disabled:cursor-not-allowed"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Pembulatan Harga Ojol
+                  </label>
+                  <CustomSelect
+                    disabled={!(isSuperAdmin || isManager)}
+                    value={String(ojolPriceRounding)}
+                    onChange={(val) => {
+                      setHasEdited(true);
+                      const n = Math.round(Number(val));
+                      setOjolPriceRounding(n === 100 || n === 1000 ? n : 500);
+                    }}
+                    options={[
+                      { value: "100", label: "Kelipatan Rp 100" },
+                      { value: "500", label: "Kelipatan Rp 500 (Disarankan)" },
+                      { value: "1000", label: "Kelipatan Rp 1.000" },
+                    ]}
+                    buttonClassName="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 rounded-xl text-xs font-semibold text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              {(() => {
+                const sampleDineIn = 25000;
+                const sampleOjol = calculateRecommendedOjolPrice({
+                  dineInPrice: sampleDineIn,
+                  commissionPercent: ojolCommissionPercent,
+                  extraFeeAmount: Number(ojolExtraFeeAmount) || 0,
+                  roundingStep: ojolPriceRounding,
+                });
+                const sampleMetrics = computeOjolNetMarginMetrics({
+                  ojolPrice: sampleOjol,
+                  hpp: 0,
+                  commissionPercent: ojolCommissionPercent,
+                  extraFeeAmount: Number(ojolExtraFeeAmount) || 0,
+                });
+                return (
+                  <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed tabular-nums">
+                    Simulasi menu kedai <strong>{formatCurrency(sampleDineIn)}</strong> → Harga Ojol otomatis{" "}
+                    <strong className="text-brand-700 dark:text-brand-300">{formatCurrency(sampleOjol)}</strong> → Estimasi cair bersih{" "}
+                    <strong className="text-emerald-700 dark:text-emerald-300">{formatCurrency(sampleMetrics.netPayout)}</strong>{" "}
+                    (setelah komisi {ojolCommissionPercent}% &amp; biaya ekstra {formatCurrency(sampleMetrics.extraFeeAmount)}).
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Rekening Default Rekap Omzet & Metode Pembayaran */}

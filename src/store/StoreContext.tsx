@@ -71,6 +71,7 @@ import {
   getSaleTransactionAmount,
   isSalesCashTransaction,
   normalizeBookClosingConfig,
+  normalizeOjolPricingConfig,
   recoverOrphanCashAccountsAndCategories,
 } from "../utils/financeMetrics";
 import {
@@ -1504,6 +1505,20 @@ export const StoreProvider = ({ children }: { children: ReactNode }) => {
                   s.enableClosingReminder !== undefined
                     ? s.enableClosingReminder
                     : prevSettings?.enableClosingReminder,
+              }),
+              ...normalizeOjolPricingConfig({
+                ojolCommissionPercent:
+                  s.ojolCommissionPercent !== undefined
+                    ? s.ojolCommissionPercent
+                    : prevSettings?.ojolCommissionPercent,
+                ojolExtraFeeAmount:
+                  s.ojolExtraFeeAmount !== undefined
+                    ? s.ojolExtraFeeAmount
+                    : prevSettings?.ojolExtraFeeAmount,
+                ojolPriceRounding:
+                  s.ojolPriceRounding !== undefined
+                    ? s.ojolPriceRounding
+                    : prevSettings?.ojolPriceRounding,
               }),
               autoSeedDisabled: Boolean(s.autoSeedDisabled),
               lastCleanedAt: s.lastCleanedAt ?? null,

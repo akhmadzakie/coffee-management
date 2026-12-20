@@ -3601,3 +3601,120 @@ export function evaluateBookClosingReminder(params: {
     daysOverdue: currentDay - dueDay,
   };
 }
+
+// ─── ATURAN & KALKULASI HARGA OJOL (GOFOOD / GRABFOOD / SHOPEEFOOD) ──────────
+
+export interface OjolPricingConfig {
+  ojolCommissionPercent: number; // 0..50 (default 20)
+  ojolExtraFeeAmount: number; // Rp integer >= 0 (default 1000)
+  ojolPriceRounding: 100 | 500 | 1000; // default 500
+}
+
+export interface OjolNetMarginMetrics {
+  ojolPrice: number;
+  commissionAmount: number;
+  extraFeeAmount: number;
+  netPayout: number;
+  netProfit: number;
+  netMarginPercent: number;
+  effectiveFoodCostPercent: number;
+  isLoss: boolean;
+}
+
+export function normalizeOjolPricingConfig(raw?: {
+  ojolCommissionPercent?: unknown;
+  ojolExtraFeeAmount?: unknown;
+  ojolPriceRounding?: unknown;
+} | null): OjolPricingConfig {
+  const rawComm = raw?.ojolCommissionPercent;
+  const parsedComm = Number(rawComm);
+  const ojolCommissionPercent =
+    rawComm === undefined || rawComm === null || rawComm === "" || !Number.isFinite(parsedComm)
+      ? 20
+      : Math.min(50, Math.max(0, Math.round(parsedComm * 10) / 10));
+
+  const rawExtra = raw?.ojolExtraFeeAmount;
+  const parsedExtra = Number(rawExtra);
+  const ojolExtraFeeAmount =
+    rawExtra === undefined || rawExtra === null || rawExtra === "" || !Number.isFinite(parsedExtra)
+      ? 1000
+      : Math.max(0, Math.round(parsedExtra));
+
+  const parsedRound = Math.round(Number(raw?.ojolPriceRounding));
+  const ojolPriceRounding: 100 | 500 | 1000 =
+    parsedRound === 100 || parsedRound === 500 || parsedRound === 1000
+      ? parsedRound
+      : 500;
+
+  return {
+    ojolCommissionPercent,
+    ojolExtraFeeAmount,
+    ojolPriceRounding,
+  };
+}
+
+export function calculateRecommendedOjolPrice(params: {
+  dineInPrice: number;
+  commissionPercent?: number;
+  extraFeeAmount?: number;
+  roundingStep?: number;
+}): number {
+  const base = Math.max(0, Math.round(Number(params.dineInPrice) || 0));
+  if (base <= 0) return 0;
+
+  const comm = Math.min(50, Math.max(0, Number(params.commissionPercent) || 0));
+  const extra = Math.max(0, Math.round(Number(params.extraFeeAmount) || 0));
+  const stepNum = Math.round(Number(params.roundingStep));
+  const step = stepNum === 100 || stepNum === 500 || stepNum === 1000 ? stepNum : 500;
+
+  if (comm === 0 && extra === 0) return base;
+  const raw = (base + extra) / (1 - comm / 100);
+  return Math.ceil(raw / step) * step;
+}
+
+export function resolveVariantOjolPrice(
+  variant: {
+    price?: number;
+    onlinePrice?: number;
+    onlinePriceMode?: "AUTO" | "MANUAL";
+  },
+  config: OjolPricingConfig
+): number {
+  const manualPrice = Math.round(Number(variant.onlinePrice) || 0);
+  if (variant.onlinePriceMode === "MANUAL" && manualPrice > 0) {
+    return manualPrice;
+  }
+  return calculateRecommendedOjolPrice({
+    dineInPrice: Number(variant.price) || 0,
+    commissionPercent: config.ojolCommissionPercent,
+    extraFeeAmount: config.ojolExtraFeeAmount,
+    roundingStep: config.ojolPriceRounding,
+  });
+}
+
+export function computeOjolNetMarginMetrics(params: {
+  ojolPrice: number;
+  hpp: number;
+  commissionPercent: number;
+  extraFeeAmount?: number;
+}): OjolNetMarginMetrics {
+  const ojolPrice = Math.max(0, Math.round(Number(params.ojolPrice) || 0));
+  const cleanHpp = Math.max(0, Math.round(Number(params.hpp) || 0));
+  const comm = Math.min(50, Math.max(0, Number(params.commissionPercent) || 0));
+  const extraFeeAmount = Math.max(0, Math.round(Number(params.extraFeeAmount) || 0));
+  const commissionAmount = Math.round(ojolPrice * (comm / 100));
+  const netPayout = Math.max(0, ojolPrice - commissionAmount - extraFeeAmount);
+  const netProfit = netPayout - cleanHpp;
+  const netMarginPercent = netPayout > 0 ? (netProfit / netPayout) * 100 : 0;
+  const effectiveFoodCostPercent = netPayout > 0 ? (cleanHpp / netPayout) * 100 : 0;
+  return {
+    ojolPrice,
+    commissionAmount,
+    extraFeeAmount,
+    netPayout,
+    netProfit,
+    netMarginPercent,
+    effectiveFoodCostPercent,
+    isLoss: netProfit < 0,
+  };
+}

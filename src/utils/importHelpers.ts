@@ -95,6 +95,11 @@ export function buildMenuImportPlan(
     const variantName = String(row["Nama Varian"] ?? row.variantName ?? "Reguler").trim() || "Reguler";
     const sku = normalizeTextCode(row["SKU"] ?? row.sku) || undefined;
     const price = Math.max(0, Math.round(parseLocalizedNumber(row["Harga Jual"] ?? row.price)));
+    const rawOnlinePrice = Math.max(
+      0,
+      Math.round(parseLocalizedNumber(row["Harga Ojol"] ?? row.onlinePrice))
+    );
+    const hasOnlinePrice = rawOnlinePrice > 0;
     const packagingCost = Math.max(
       0,
       Math.round(parseLocalizedNumber(row["Biaya Kemasan"] ?? row.packagingCost))
@@ -124,6 +129,12 @@ export function buildMenuImportPlan(
           targetVar.name = variantName;
           if (sku !== undefined) targetVar.sku = sku;
           targetVar.price = price;
+          if (hasOnlinePrice) {
+            targetVar.onlinePrice = rawOnlinePrice;
+            targetVar.onlinePriceMode = "MANUAL";
+          } else if (targetVar.onlinePriceMode !== "MANUAL") {
+            targetVar.onlinePriceMode = "AUTO";
+          }
           targetVar.packagingCost = packagingCost;
           targetVar.isAvailable = isActive;
           updatedVariants++;
@@ -134,6 +145,9 @@ export function buildMenuImportPlan(
             name: variantName,
             sku,
             price,
+            ...(hasOnlinePrice
+              ? { onlinePrice: rawOnlinePrice, onlinePriceMode: "MANUAL" as const }
+              : { onlinePriceMode: "AUTO" as const }),
             packagingCost,
             isAvailable: isActive,
           };
@@ -159,6 +173,12 @@ export function buildMenuImportPlan(
       );
       if (existingVar) {
         existingVar.price = price;
+        if (hasOnlinePrice) {
+          existingVar.onlinePrice = rawOnlinePrice;
+          existingVar.onlinePriceMode = "MANUAL";
+        } else if (existingVar.onlinePriceMode !== "MANUAL") {
+          existingVar.onlinePriceMode = "AUTO";
+        }
         existingVar.packagingCost = packagingCost;
         if (sku !== undefined) existingVar.sku = sku;
         existingVar.isAvailable = isActive;
@@ -170,6 +190,9 @@ export function buildMenuImportPlan(
           name: variantName,
           sku,
           price,
+          ...(hasOnlinePrice
+            ? { onlinePrice: rawOnlinePrice, onlinePriceMode: "MANUAL" as const }
+            : { onlinePriceMode: "AUTO" as const }),
           packagingCost,
           isAvailable: isActive,
         });
@@ -200,6 +223,10 @@ export function buildMenuImportPlan(
     );
     if (dupDraftVar) {
       dupDraftVar.price = price;
+      if (hasOnlinePrice) {
+        dupDraftVar.onlinePrice = rawOnlinePrice;
+        dupDraftVar.onlinePriceMode = "MANUAL";
+      }
       dupDraftVar.packagingCost = packagingCost;
       if (sku !== undefined) dupDraftVar.sku = sku;
       dupDraftVar.isAvailable = isActive;
@@ -210,6 +237,9 @@ export function buildMenuImportPlan(
         name: variantName,
         sku,
         price,
+        ...(hasOnlinePrice
+          ? { onlinePrice: rawOnlinePrice, onlinePriceMode: "MANUAL" as const }
+          : { onlinePriceMode: "AUTO" as const }),
         packagingCost,
         isAvailable: isActive,
       });

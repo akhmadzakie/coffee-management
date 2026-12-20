@@ -3464,9 +3464,30 @@ export const Sales = () => {
                                   />
                                 </div>
                                 <div>
-                                  <label className="block text-slate-600 dark:text-slate-300 font-bold mb-1">
-                                    Potongan MDR / Admin
-                                  </label>
+                                  <div className="flex items-center justify-between gap-1 mb-1">
+                                    <label className="block text-slate-600 dark:text-slate-300 font-bold">
+                                      Potongan MDR / Komisi Ojol
+                                    </label>
+                                    {Number(recapForm.onlineDeliveryAmount) > 0 &&
+                                      (settings?.ojolCommissionPercent ?? 20) > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const pct = Math.min(
+                                              50,
+                                              Math.max(0, Number(settings?.ojolCommissionPercent ?? 20))
+                                            );
+                                            const est = Math.round(
+                                              (Number(recapForm.onlineDeliveryAmount) || 0) * (pct / 100)
+                                            );
+                                            setRecapForm({ ...recapForm, mdrFeeAmount: String(est) });
+                                          }}
+                                          className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30 hover:bg-amber-100 cursor-pointer whitespace-nowrap tabular-nums"
+                                        >
+                                          Est. {settings?.ojolCommissionPercent ?? 20}%
+                                        </button>
+                                      )}
+                                  </div>
                                   <CurrencyInput
                                     placeholder="0"
                                     value={recapForm.mdrFeeAmount}

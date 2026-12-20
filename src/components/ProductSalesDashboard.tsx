@@ -33,6 +33,10 @@ import {
   YAxis,
 } from "recharts";
 import { toast } from "../context/ToastContext";
+import {
+  normalizeOjolPricingConfig,
+  resolveVariantOjolPrice,
+} from "../utils/financeMetrics";
 import type {
   CashAccount,
   DailySalesRecap,
@@ -227,7 +231,10 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
   // Manual Sales Entry Modal
   const [isManualModalOpen, setIsManualModalOpen] = useState<boolean>(false);
   const [manualDate, setManualDate] = useState<string>(todayYmd);
+  const [manualChannel, setManualChannel] = useState<"KEDAI" | "OJOL">("KEDAI");
   const [manualRows, setManualRows] = useState<ManualSaleDraftRow[]>([]);
+
+  const ojolConfig = useMemo(() => normalizeOjolPricingConfig(settings), [settings]);
 
   const analytics = useMemo(
     () =>
@@ -307,6 +314,7 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
       menuName: string;
       product: Product;
       variantPrice: number;
+      onlinePrice: number;
       variantHpp: number;
       division: ProductDivision;
       category: string;
@@ -323,6 +331,7 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
             menuName: p.name,
             product: p,
             variantPrice: 0,
+            onlinePrice: 0,
             variantHpp: 0,
             division: p.division,
             category: p.category,
@@ -336,11 +345,13 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
             v.name,
             vars.length
           );
+          const resolvedOnline = resolveVariantOjolPrice(v, ojolConfig);
           list.push({
             key: `${p.id}::${v.id}`,
             menuName: fullLabel,
             product: p,
             variantPrice: Math.round(Number(v.price) || 0),
+            onlinePrice: resolvedOnline,
             variantHpp: Math.round(Number(v.estimatedHpp) || 0),
             division: p.division,
             category: p.category,
@@ -350,7 +361,7 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
       });
 
     return list;
-  }, [products]);
+  }, [products, ojolConfig]);
 
   const latestAvailableSaleDate = useMemo(() => {
     let latest = "";
@@ -401,6 +412,7 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
   const handleOpenManualModal = (prefillDate?: string) => {
     if (isReadOnly) return;
     const first = catalogVariantChoices[0];
+    setManualChannel("KEDAI");
     setManualDate(
       prefillDate || (dateMode === "SINGLE_DAY" ? singleDate : todayYmd)
     );
@@ -417,17 +429,39 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
     setIsManualModalOpen(true);
   };
 
+  const handleChangeManualChannel = (nextChannel: "KEDAI" | "OJOL") => {
+    setManualChannel(nextChannel);
+    setManualRows((prev) =>
+      prev.map((row) => {
+        const picked = catalogVariantChoices.find((c) => c.key === row.catalogKey);
+        if (!picked) return row;
+        const unit = nextChannel === "OJOL" ? picked.onlinePrice : picked.variantPrice;
+        const qty = Math.max(1, row.quantity || 1);
+        return {
+          ...row,
+          unitPrice: unit,
+          totalPrice: Math.round(qty * unit),
+        };
+      })
+    );
+  };
+
   const handleAddManualRow = () => {
     const first = catalogVariantChoices[0];
+    const unit = first
+      ? manualChannel === "OJOL"
+        ? first.onlinePrice
+        : first.variantPrice
+      : 0;
     setManualRows((prev) => [
       ...prev,
       {
         rowId: `row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         catalogKey: first?.key || "",
         menuName: first?.menuName || "",
-        unitPrice: first?.variantPrice || 0,
+        unitPrice: unit,
         quantity: 1,
-        totalPrice: first?.variantPrice || 0,
+        totalPrice: unit,
       },
     ]);
   };
@@ -444,6 +478,7 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
   const handleSelectCatalogItemForRow = (rowId: string, catalogKey: string) => {
     const picked = catalogVariantChoices.find((c) => c.key === catalogKey);
     if (!picked) return;
+    const unit = manualChannel === "OJOL" ? picked.onlinePrice : picked.variantPrice;
     setManualRows((prev) =>
       prev.map((row) => {
         if (row.rowId !== rowId) return row;
@@ -452,8 +487,8 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
           ...row,
           catalogKey,
           menuName: picked.menuName,
-          unitPrice: picked.variantPrice,
-          totalPrice: Math.round(qty * picked.variantPrice),
+          unitPrice: unit,
+          totalPrice: Math.round(qty * unit),
         };
       })
     );
@@ -486,12 +521,15 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
       menuName: r.menuName.trim(),
       quantitySold: Math.round(Number(r.quantity) || 1),
       totalPrice: Math.round(Number(r.totalPrice) || 0),
+      paymentMethod: manualChannel === "OJOL" ? "ONLINE_DELIVERY" : "CASH",
       importLogId: "",
     }));
 
     const res = onAddManualSales(
       payload,
-      `Input Manual Produk (${manualDate})`
+      manualChannel === "OJOL"
+        ? `Input Manual Produk Ojol (${manualDate})`
+        : `Input Manual Produk (${manualDate})`
     );
     setIsManualModalOpen(false);
     toast.success(
@@ -2146,6 +2184,8 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
         isOpen={isManualModalOpen}
         manualDate={manualDate}
         onChangeDate={setManualDate}
+        channel={manualChannel}
+        onChangeChannel={handleChangeManualChannel}
         isClosed={isPeriodClosed(manualDate)}
         rows={manualRows}
         catalogChoices={catalogVariantChoices}
@@ -2207,12 +2247,15 @@ interface ManualProductSalesModalProps {
   isOpen: boolean;
   manualDate: string;
   onChangeDate: (d: string) => void;
+  channel: "KEDAI" | "OJOL";
+  onChangeChannel: (ch: "KEDAI" | "OJOL") => void;
   isClosed: boolean;
   rows: ManualSaleDraftRow[];
   catalogChoices: Array<{
     key: string;
     menuName: string;
     variantPrice: number;
+    onlinePrice: number;
     label: string;
   }>;
   totalQty: number;
@@ -2229,6 +2272,8 @@ const ManualProductSalesModal: React.FC<ManualProductSalesModalProps> = ({
   isOpen,
   manualDate,
   onChangeDate,
+  channel,
+  onChangeChannel,
   isClosed,
   rows,
   catalogChoices,
@@ -2292,12 +2337,41 @@ const ManualProductSalesModal: React.FC<ManualProductSalesModalProps> = ({
             )}
 
         <form onSubmit={onSubmit} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
             <div>
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                 Tanggal Penjualan
               </label>
               <CustomDatePicker value={manualDate} onChange={onChangeDate} />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Channel Harga
+              </label>
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => onChangeChannel("KEDAI")}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    channel === "KEDAI"
+                      ? "bg-brand-600 text-white shadow-2xs"
+                      : "text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700"
+                  }`}
+                >
+                  Kedai (Normal)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeChannel("OJOL")}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    channel === "OJOL"
+                      ? "bg-amber-600 text-white shadow-2xs"
+                      : "text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700"
+                  }`}
+                >
+                  Ojol (Online)
+                </button>
+              </div>
             </div>
             <div className="flex justify-end">
               <button
