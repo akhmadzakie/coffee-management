@@ -20,6 +20,8 @@ import {
 import { CurrencyInput } from "./common/CurrencyInput";
 import { CustomMonthPicker } from "./common/CustomMonthPicker";
 import { CustomDatePicker } from "./common/CustomDatePicker";
+import { BackupHealthBanner } from "./common/BackupHealthBanner";
+import type { BackupHealthSnapshot } from "../utils/backupHealth";
 import {
   addDaysToLocalDate,
   computeOwnerCategoryContribution,
@@ -127,7 +129,29 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   const monthlyTarget = Number(settings.monthlyRevenueTarget) || 150000000;
   const userRole = currentUser?.role?.toUpperCase();
   const canSetTarget = userRole === "MANAGER" || userRole === "SUPER_ADMIN";
+  const canMonitorBackup = userRole === "SUPER_ADMIN" || userRole === "OWNER";
+  const [backupHealth, setBackupHealth] = useState<BackupHealthSnapshot | null>(null);
   const [isEditingTarget, setIsEditingTarget] = useState(false);
+
+  useEffect(() => {
+    if (!canMonitorBackup) {
+      setBackupHealth(null);
+      return;
+    }
+    let cancelled = false;
+    authFetch("/api/admin/google-drive/health")
+      .then(async (res) => {
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as BackupHealthSnapshot;
+        if (!cancelled) setBackupHealth(data);
+      })
+      .catch(() => {
+        // Silent fallback so OwnerDashboard remains resilient offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canMonitorBackup]);
   const [targetInput, setTargetInput] = useState<string>(monthlyTarget.toString());
   const [isEditingInitialCapital, setIsEditingInitialCapital] = useState(false);
   const [initialCapitalInput, setInitialCapitalInput] = useState<string>(
@@ -995,6 +1019,12 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
           )}
         </div>
       </div>
+
+      <BackupHealthBanner
+        health={backupHealth}
+        canOpenSettings={userRole === "SUPER_ADMIN"}
+        onOpenSettings={() => onNavigate("settings")}
+      />
 
       {/* ─── Target Omzet Bulanan Run-Rate Bar ─────────────────────────────── */}
       <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs hover:shadow-md transition-shadow relative overflow-hidden">

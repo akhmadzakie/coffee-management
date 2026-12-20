@@ -318,6 +318,7 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
       variantHpp: number;
       division: ProductDivision;
       category: string;
+      baseLabel: string;
       label: string;
     }> = [];
 
@@ -326,6 +327,7 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
       .forEach((p) => {
         const vars = Array.isArray(p.variants) ? p.variants : [];
         if (vars.length === 0) {
+          const baseLabel = `[${p.division} • ${p.category}] ${p.name}`;
           list.push({
             key: `${p.id}::default`,
             menuName: p.name,
@@ -335,7 +337,8 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
             variantHpp: 0,
             division: p.division,
             category: p.category,
-            label: `[${p.division} • ${p.category}] ${p.name}`,
+            baseLabel,
+            label: baseLabel,
           });
           return;
         }
@@ -346,6 +349,7 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
             vars.length
           );
           const resolvedOnline = resolveVariantOjolPrice(v, ojolConfig);
+          const baseLabel = `[${p.division} • ${p.category}] ${fullLabel}`;
           list.push({
             key: `${p.id}::${v.id}`,
             menuName: fullLabel,
@@ -355,7 +359,8 @@ export const ProductSalesDashboard: React.FC<ProductSalesDashboardProps> = ({
             variantHpp: Math.round(Number(v.estimatedHpp) || 0),
             division: p.division,
             category: p.category,
-            label: `[${p.division} • ${p.category}] ${fullLabel} (${formatCurrency(v.price)})`,
+            baseLabel,
+            label: `${baseLabel} (${formatCurrency(v.price)})`,
           });
         });
       });
@@ -2256,6 +2261,7 @@ interface ManualProductSalesModalProps {
     menuName: string;
     variantPrice: number;
     onlinePrice: number;
+    baseLabel: string;
     label: string;
   }>;
   totalQty: number;
@@ -2406,10 +2412,19 @@ const ManualProductSalesModal: React.FC<ManualProductSalesModalProps> = ({
                     value={row.catalogKey}
                     onChange={(val) => onSelectCatalog(row.rowId, val)}
                     placeholder="-- Pilih Menu dari Katalog --"
-                    options={catalogChoices.map((c) => ({
-                      value: c.key,
-                      label: c.label,
-                    }))}
+                    options={catalogChoices.map((c) => {
+                      const activePrice =
+                        channel === "OJOL" ? c.onlinePrice : c.variantPrice;
+                      return {
+                        value: c.key,
+                        label:
+                          activePrice > 0
+                            ? `${c.baseLabel} (${formatCurrency(activePrice)}${
+                                channel === "OJOL" ? " • Ojol" : ""
+                              })`
+                            : c.baseLabel,
+                      };
+                    })}
                     buttonClassName="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-slate-100"
                   />
                 </div>

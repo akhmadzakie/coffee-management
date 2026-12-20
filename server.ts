@@ -6,6 +6,7 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import { ensureTables } from "./server/dbInit.ts";
 import { createServerContext } from "./server/context.ts";
+import { createCorsOptionsDelegate, securityHeadersMiddleware } from "./server/security.ts";
 import { registerAuthRoutes } from "./server/routes/auth.ts";
 import { registerSyncRoutes, registerGenericCrudRoutes } from "./server/routes/sync.ts";
 import { registerAiRoutes } from "./server/routes/ai.ts";
@@ -20,11 +21,13 @@ async function startServer() {
   const ctx = createServerContext(isDbConnected);
 
   const app = express();
+  app.disable("x-powered-by");
   app.set("trust proxy", 1);
   const PORT = Number(process.env.PORT) || 3000;
 
+  app.use(securityHeadersMiddleware);
   app.use(compression({ threshold: 1024 }));
-  app.use(cors());
+  app.use(cors(createCorsOptionsDelegate()));
   app.use(express.json({ limit: "50mb" }));
 
   // Rate limiting khusus endpoint sync
@@ -66,9 +69,9 @@ async function startServer() {
   registerGranularRoutes(app, ctx);
   registerGenericCrudRoutes(app, ctx);
 
-  // Vite middleware for development (skip during isolated HTTP API tests)
+  // Vite middleware for development (skip during isolated HTTP API tests unless SERVE_STATIC_IN_TEST=1)
   const isForceOfflineTest = process.env.FORCE_OFFLINE_TEST_MODE === "1";
-  if (isForceOfflineTest) {
+  if (isForceOfflineTest && process.env.SERVE_STATIC_IN_TEST !== "1") {
     // No static/Vite middleware needed for API integration tests
   } else if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({

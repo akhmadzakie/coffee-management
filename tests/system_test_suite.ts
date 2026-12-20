@@ -31,6 +31,8 @@ import {
   getLocalDayUtcBounds,
   isTimestampOnLocalDate,
 } from "../src/utils/dateUtils";
+import { isOriginAllowed } from "../server/security";
+import { evaluateBackupHealthAlert } from "../src/utils/backupHealth";
 import {
   resolveOrderItemIngredients,
   calculateShiftStats,
@@ -7802,6 +7804,166 @@ test("59b. resolveVariantOjolPrice & computeOjolNetMarginMetrics menangani AUTO 
   assert.strictEqual(lossMetrics.netPayout, 11000);
   assert.strictEqual(lossMetrics.netProfit, -1000);
   assert.strictEqual(lossMetrics.isLoss, true);
+});
+
+// -------------------------------------------------------------
+// SUITE 60: Server CORS Security & Google Drive Backup Health Alert
+// -------------------------------------------------------------
+console.log("\n=== SUITE 60: CORS Security & Backup Health Alert ===");
+
+test("60a. isOriginAllowed menerapkan allowlist produksi, same-host, dan localhost hanya di non-prod", () => {
+  // Missing origin (same-origin / non-browser) allowed
+  assert.strictEqual(isOriginAllowed(undefined, { nodeEnv: "production" }), true);
+  assert.strictEqual(isOriginAllowed("", { nodeEnv: "production" }), true);
+
+  // Invalid / non-http protocols blocked
+  assert.strictEqual(isOriginAllowed("not-a-url", { nodeEnv: "development" }), false);
+  assert.strictEqual(isOriginAllowed("ftp://example.com", { nodeEnv: "development" }), false);
+
+  // Same-host match allowed even in production
+  assert.strictEqual(
+    isOriginAllowed("https://pos.julias.id", {
+      host: "pos.julias.id",
+      nodeEnv: "production",
+    }),
+    true
+  );
+
+  // Default Railway domain allowed in production
+  assert.strictEqual(
+    isOriginAllowed("https://juliacoffeemanagement.up.railway.app", {
+      nodeEnv: "production",
+    }),
+    true
+  );
+
+  // Explicit ALLOWED_ORIGINS & RAILWAY_PUBLIC_DOMAIN supported
+  assert.strictEqual(
+    isOriginAllowed("https://admin.julias.co.id", {
+      nodeEnv: "production",
+      allowedOriginsEnv: "https://admin.julias.co.id/, https://erp.julias.co.id",
+    }),
+    true
+  );
+  assert.strictEqual(
+    isOriginAllowed("https://custom-preview.up.railway.app", {
+      nodeEnv: "production",
+      railwayPublicDomain: "custom-preview.up.railway.app",
+    }),
+    true
+  );
+
+  // Localhost & LAN IP allowed in dev, rejected in production
+  assert.strictEqual(
+    isOriginAllowed("http://localhost:5173", { nodeEnv: "development" }),
+    true
+  );
+  assert.strictEqual(
+    isOriginAllowed("http://192.168.1.42:3000", { nodeEnv: "development" }),
+    true
+  );
+  assert.strictEqual(
+    isOriginAllowed("http://localhost:5173", { nodeEnv: "production" }),
+    false
+  );
+
+  // Unknown external origin rejected
+  assert.strictEqual(
+    isOriginAllowed("https://evil.example.com", {
+      host: "juliacoffeemanagement.up.railway.app",
+      nodeEnv: "production",
+    }),
+    false
+  );
+});
+
+test("60b. evaluateBackupHealthAlert membedakan FAILED, NOT_CONFIGURED, STALE, dan OK", () => {
+  const now = new Date("2026-12-20T04:00:00.000Z");
+
+  assert.strictEqual(evaluateBackupHealthAlert(null, { now }).shouldShowBanner, false);
+
+  const failed = evaluateBackupHealthAlert(
+    {
+      enabled: true,
+      isConnected: true,
+      scheduleHourWita: 2,
+      lastBackupAt: "2026-12-19T18:00:00.000Z",
+      lastBackupDateWita: "2026-12-20",
+      lastBackupStatus: "FAILED",
+      lastBackupFileName: null,
+      lastBackupError: "invalid_grant",
+    },
+    { now }
+  );
+  assert.strictEqual(failed.shouldShowBanner, true);
+  assert.strictEqual(failed.severity, "FAILED");
+  assert(failed.description.includes("invalid_grant"));
+
+  const notConnected = evaluateBackupHealthAlert(
+    {
+      enabled: false,
+      isConnected: false,
+      scheduleHourWita: 2,
+      lastBackupAt: null,
+      lastBackupDateWita: null,
+      lastBackupStatus: null,
+      lastBackupFileName: null,
+      lastBackupError: null,
+    },
+    { now }
+  );
+  assert.strictEqual(notConnected.shouldShowBanner, true);
+  assert.strictEqual(notConnected.severity, "NOT_CONFIGURED");
+
+  const neverRan = evaluateBackupHealthAlert(
+    {
+      enabled: true,
+      isConnected: true,
+      scheduleHourWita: 2,
+      lastBackupAt: null,
+      lastBackupDateWita: null,
+      lastBackupStatus: null,
+      lastBackupFileName: null,
+      lastBackupError: null,
+    },
+    { now }
+  );
+  assert.strictEqual(neverRan.shouldShowBanner, true);
+  assert.strictEqual(neverRan.severity, "STALE");
+  assert.strictEqual(neverRan.badgeLabel, "Belum Pernah Jalan");
+
+  const stale = evaluateBackupHealthAlert(
+    {
+      enabled: true,
+      isConnected: true,
+      scheduleHourWita: 2,
+      lastBackupAt: "2026-12-17T01:00:00.000Z",
+      lastBackupDateWita: "2026-12-17",
+      lastBackupStatus: "SUCCESS",
+      lastBackupFileName: "backup-erp.json.gz",
+      lastBackupError: null,
+    },
+    { now, staleThresholdDays: 2 }
+  );
+  assert.strictEqual(stale.shouldShowBanner, true);
+  assert.strictEqual(stale.severity, "STALE");
+  assert.strictEqual(stale.daysSinceLastBackup, 3);
+
+  const healthy = evaluateBackupHealthAlert(
+    {
+      enabled: true,
+      isConnected: true,
+      scheduleHourWita: 2,
+      lastBackupAt: "2026-12-19T18:00:00.000Z",
+      lastBackupDateWita: "2026-12-20",
+      lastBackupStatus: "SUCCESS",
+      lastBackupFileName: "backup-erp.json.gz",
+      lastBackupError: null,
+    },
+    { now, staleThresholdDays: 2 }
+  );
+  assert.strictEqual(healthy.shouldShowBanner, false);
+  assert.strictEqual(healthy.severity, "OK");
 });
 
 // -------------------------------------------------------------

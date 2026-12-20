@@ -29,6 +29,7 @@ export function registerGoogleDriveRoutes(app: express.Express, ctx: ServerConte
   const {
     isDbConnected,
     offlineState,
+    resolveAuthUser,
     requireSuperAdminAuth,
     getDatabaseTableCounts,
   } = ctx;
@@ -298,6 +299,39 @@ export function registerGoogleDriveRoutes(app: express.Express, ctx: ServerConte
       isDriveBackupInFlight = false;
     }
   };
+
+  // Status ringkas kesehatan backup untuk Dashboard Owner & Super Admin (tanpa field sensitif)
+  app.get("/api/admin/google-drive/health", async (req, res) => {
+    try {
+      const requestUser: any = await resolveAuthUser(req);
+      if (!requestUser) {
+        return res.status(401).json({ error: "Sesi tidak valid. Silakan login ulang." });
+      }
+      if (requestUser.isSuspended) {
+        return res.status(403).json({ error: "Akun sedang ditangguhkan (suspended)." });
+      }
+      if (!["SUPER_ADMIN", "OWNER"].includes(requestUser.role)) {
+        return res.status(403).json({
+          error: "Hanya Owner atau Super Admin yang dapat memantau status kesehatan backup.",
+        });
+      }
+
+      const cfg = await readStoredDriveConfig();
+      res.json({
+        enabled: Boolean(cfg.enabled && cfg.refreshTokenEnc),
+        isConnected: Boolean(cfg.refreshTokenEnc),
+        scheduleHourWita: Number(cfg.scheduleHourWita ?? 2),
+        lastBackupAt: cfg.lastBackupAt || null,
+        lastBackupDateWita: cfg.lastBackupDateWita || null,
+        lastBackupStatus: cfg.lastBackupStatus || null,
+        lastBackupFileName: cfg.lastBackupFileName || null,
+        lastBackupError: cfg.lastBackupError || null,
+      });
+    } catch (err: any) {
+      console.error("Gagal membaca kesehatan Google Drive backup:", err);
+      res.status(500).json({ error: err?.message || "Gagal membaca kesehatan backup." });
+    }
+  });
 
   app.get("/api/admin/google-drive/status", async (req, res) => {
     try {

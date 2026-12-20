@@ -835,6 +835,67 @@ async function runTests() {
       }),
     });
     assertEqual(bulkConflict.status, 409, "POST /api/sync with strictConflictCheck and stale version returns 409");
+
+    // 10. Security headers & Google Drive backup health endpoint RBAC
+    console.log("\n[10] Security headers & GET /api/admin/google-drive/health RBAC");
+    const healthRes = await fetch(`${BASE_URL}/api/health`);
+    assertEqual(healthRes.status, 200, "GET /api/health returns 200");
+    assertEqual(
+      healthRes.headers.get("x-content-type-options"),
+      "nosniff",
+      "X-Content-Type-Options header is nosniff"
+    );
+    assertEqual(
+      healthRes.headers.get("x-frame-options"),
+      "SAMEORIGIN",
+      "X-Frame-Options header is SAMEORIGIN"
+    );
+    assertEqual(
+      healthRes.headers.get("x-powered-by"),
+      null,
+      "X-Powered-By header is removed"
+    );
+
+    const ownerLogin = await apiRequest("/api/login", {
+      method: "POST",
+      body: JSON.stringify({ username: "owner", pin: "123456" }),
+    });
+    assertEqual(ownerLogin.status, 200, "Owner login returns 200");
+    const ownerToken = String(ownerLogin.json?.token || "");
+
+    const financeLogin = await apiRequest("/api/login", {
+      method: "POST",
+      body: JSON.stringify({ username: "finance", pin: "123456" }),
+    });
+    assertEqual(financeLogin.status, 200, "Finance login returns 200");
+    const financeToken = String(financeLogin.json?.token || "");
+
+    const gdHealthUnauth = await apiRequest("/api/admin/google-drive/health");
+    assertEqual(gdHealthUnauth.status, 401, "Unauthenticated GD health returns 401");
+
+    const gdHealthFinance = await apiRequest("/api/admin/google-drive/health", { token: financeToken });
+    assertEqual(gdHealthFinance.status, 403, "Finance GD health returns 403");
+
+    const gdHealthAdmin = await apiRequest("/api/admin/google-drive/health", { token: adminToken });
+    assertEqual(gdHealthAdmin.status, 200, "Super Admin GD health returns 200");
+
+    const gdHealthOwner = await apiRequest("/api/admin/google-drive/health", { token: ownerToken });
+    assertEqual(gdHealthOwner.status, 200, "Owner GD health returns 200");
+    assertEqual(
+      gdHealthOwner.json?.clientSecretEnc,
+      undefined,
+      "Owner GD health never leaks clientSecretEnc"
+    );
+    assertEqual(
+      gdHealthOwner.json?.refreshTokenEnc,
+      undefined,
+      "Owner GD health never leaks refreshTokenEnc"
+    );
+    assertEqual(
+      gdHealthOwner.json?.clientId,
+      undefined,
+      "Owner GD health never leaks clientId"
+    );
   } catch (err) {
     console.error("Test suite error:", err);
     if (serverLogs) {
