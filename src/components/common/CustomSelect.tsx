@@ -9,6 +9,7 @@ import React, {
 import { createPortal } from "react-dom";
 import { ChevronDown, Check, Search, X } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
+import { analyzeSelectTriggerClasses } from "../../utils/selectClassUtils";
 
 export interface CustomSelectOption {
   value: string;
@@ -282,22 +283,19 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
     }
   };
 
-  // Smart Tailwind class merging so custom badge/pill colors & widths aren't overridden
-  const isFullWidth = /\bw-full\b/.test(className) || /\bw-full\b/.test(buttonClassName);
-  const hasCustomBg = /\bbg-[^\s]+/.test(buttonClassName);
-  const hasCustomBorder =
-    /\bborder(-[^\s]+)?\b/.test(buttonClassName) && !/\bborder-none\b/.test(buttonClassName);
-  const hasCustomRounded = /\brounded(-[^\s]+)?\b/.test(buttonClassName);
-  const hasCustomPadding = /\bp[xy]?-[^\s]+/.test(buttonClassName);
-  const hasCustomTextSize = /\btext-(xs|sm|base|lg|\[)/.test(buttonClassName);
-  const hasCustomTextColor =
-    /\btext-(slate|gray|zinc|neutral|stone|red|rose|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|brand|white|black)(?:-[0-9]+)?(?:\/[0-9]+)?\b/.test(
-      buttonClassName
-    );
-  const isDarkTrigger =
-    /\b(bg-(?:slate|gray|zinc|neutral|stone)-(?:700|800|900|950)|bg-brand-(?:600|700|800|900|950)|bg-brand-gradient|bg-black)\b/.test(
-      buttonClassName
-    ) || /\btext-white\b/.test(buttonClassName);
+  // Smart Tailwind class merging using base tokens only (ignoring dark:/hover: variants)
+  const {
+    isFullWidth,
+    hasCustomBg,
+    hasCustomBorderWidth,
+    hasCustomBorderColor,
+    hasBorderNone,
+    hasCustomRounded,
+    hasCustomPadding,
+    hasCustomTextSize,
+    hasCustomTextColor,
+    isDarkTrigger,
+  } = analyzeSelectTriggerClasses(className, buttonClassName);
 
   const wrapperClasses = `${isFullWidth ? "relative block w-full" : "relative inline-block"} ${className}`;
 
@@ -308,11 +306,12 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
     hasCustomRounded ? "" : "rounded-xl",
     hasCustomTextSize ? "" : "text-xs",
     hasCustomBg ? "" : "bg-white dark:bg-slate-900 hover:bg-slate-50/50 dark:hover:bg-slate-800",
-    hasCustomBorder
+    hasBorderNone ? "" : hasCustomBorderWidth ? "" : "border",
+    hasBorderNone || hasCustomBorderColor
       ? ""
       : isOpen
-      ? "border border-brand-500 shadow-xs"
-      : "border border-slate-200/90 dark:border-slate-700 hover:border-slate-300 shadow-2xs",
+      ? "border-brand-500 shadow-xs"
+      : "border-slate-200/90 dark:border-slate-700 hover:border-slate-300 shadow-2xs",
     isOpen ? "ring-2 ring-brand-500/15" : "",
     disabled ? "opacity-55 cursor-not-allowed" : "",
     buttonClassName,
@@ -349,7 +348,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
                     ? { top: menuPos.top }
                     : { bottom: menuPos.bottom }),
                 }}
-                className={`z-[9999] bg-white rounded-2xl border border-slate-200/95 shadow-xl p-1.5 space-y-1 ${menuClassName}`}
+                className={`z-[9999] bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/95 dark:border-slate-700 shadow-xl p-1.5 space-y-1 ${menuClassName}`}
               >
                 {/* Search Input */}
                 {isSearchable && (
@@ -362,7 +361,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
                         placeholder={searchPlaceholder}
-                        className="w-full pl-8 pr-7 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 focus:bg-white text-slate-800"
+                        className="w-full pl-8 pr-7 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 focus:bg-white dark:focus:bg-slate-800 text-slate-800 dark:text-slate-100"
                       />
                       {searchQuery && (
                         <button
@@ -424,10 +423,10 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
                                 opt.disabled
                                   ? "opacity-50 cursor-not-allowed text-slate-400 border-transparent"
                                   : isSelected
-                                  ? "bg-brand-50 text-brand-700 font-bold border-brand-200/70 shadow-2xs cursor-pointer"
+                                  ? "bg-brand-50 dark:bg-brand-500/20 text-brand-700 dark:text-brand-200 font-bold border-brand-200/70 dark:border-brand-500/30 shadow-2xs cursor-pointer"
                                   : isHighlighted
-                                  ? "bg-slate-100 text-slate-900 font-semibold border-transparent cursor-pointer"
-                                  : "text-slate-700 font-semibold hover:bg-slate-100 hover:text-slate-900 border-transparent cursor-pointer"
+                                  ? "bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold border-transparent cursor-pointer"
+                                  : "text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white border-transparent cursor-pointer"
                               }`}
                             >
                               <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -447,15 +446,15 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
                                   <span
                                     className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
                                       isSelected
-                                        ? "bg-brand-200/60 text-brand-800"
-                                        : "bg-slate-100 text-slate-600"
+                                        ? "bg-brand-200/60 dark:bg-brand-500/30 text-brand-800 dark:text-brand-100"
+                                        : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
                                     }`}
                                   >
                                     {opt.badge}
                                   </span>
                                 )}
                                 {isSelected && (
-                                  <Check className="w-3.5 h-3.5 text-brand-600 shrink-0" />
+                                  <Check className="w-3.5 h-3.5 text-brand-600 dark:text-brand-300 shrink-0" />
                                 )}
                               </div>
                             </button>

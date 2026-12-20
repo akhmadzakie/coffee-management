@@ -155,6 +155,7 @@ import {
   filterRowsBySyncWindow,
   evaluateSyncVersionConflict,
 } from "../src/utils/syncSanitizers";
+import { analyzeSelectTriggerClasses } from "../src/utils/selectClassUtils";
 import {
   CORE_EXPENSE_CATEGORY_IDS,
   parseCleaningGroups,
@@ -7681,6 +7682,33 @@ test("57b. evaluateSyncVersionConflict hanya memblokir saat strictConflictCheck=
     evaluateSyncVersionConflict({ expectedVersion: 100, strictConflictCheck: true, currentVersion: 200 }).hasConflict,
     true
   );
+});
+
+console.log("\n[Suite 58] CustomSelect Variant-Safe Class Detection...");
+
+test("58a. analyzeSelectTriggerClasses mengabaikan prefix varian dark:/hover: agar trigger Light Mode tidak salah dianggap gelap", () => {
+  const paymentSelect = analyzeSelectTriggerClasses(
+    "",
+    "w-full px-3 py-2 text-xs font-semibold bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 rounded-xl"
+  );
+  assert.strictEqual(paymentSelect.isDarkTrigger, false);
+  assert.strictEqual(paymentSelect.hasCustomTextColor, false);
+  assert.strictEqual(paymentSelect.hasCustomBorderWidth, false);
+  assert.strictEqual(paymentSelect.hasCustomBorderColor, true);
+
+  const darkBrandBtn = analyzeSelectTriggerClasses("", "bg-brand-600 text-white rounded-xl");
+  assert.strictEqual(darkBrandBtn.isDarkTrigger, true);
+  assert.strictEqual(darkBrandBtn.hasCustomTextColor, true);
+
+  const darkSlateBtn = analyzeSelectTriggerClasses("", "bg-slate-900 rounded-xl");
+  assert.strictEqual(darkSlateBtn.isDarkTrigger, true);
+
+  const lightWithDarkVariants = analyzeSelectTriggerClasses(
+    "",
+    "bg-slate-50 dark:bg-slate-800 dark:text-slate-100"
+  );
+  assert.strictEqual(lightWithDarkVariants.isDarkTrigger, false);
+  assert.strictEqual(lightWithDarkVariants.hasCustomTextColor, false);
 });
 
 // -------------------------------------------------------------
