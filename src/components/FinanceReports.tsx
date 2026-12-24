@@ -13,12 +13,14 @@ import {
   getLocalPeriodFromTimestamp,
 } from "../utils/syncSanitizers";
 import {
+  buildYearlyPeriodArchiveRows,
   calculateFnbHealthMetrics,
   computeCashLiquidityBreakdown,
   computeOwnerEquityHistory,
   computeOwnerProfitAllocation,
   computePeriodFinancialSummary,
   computeRevenueCategoryBreakdown,
+  extractAvailableArchiveYears,
   getPreviousPeriodString,
   isCapexCashTransaction,
   isNonOperationalCashTransaction,
@@ -59,9 +61,11 @@ import {
   KeyRound,
   ShieldCheck,
   History,
+  Archive,
 } from "lucide-react";
 import { ExportModal } from "./ExportModal";
 import { OwnerEquityHistoryTab } from "./OwnerEquityHistoryTab";
+import { PeriodArchiveTab } from "./finance/PeriodArchiveTab";
 import { BookClosingReminderBanner } from "./common/BookClosingReminderBanner";
 import { motion, AnimatePresence } from "motion/react";
 import { CustomMonthPicker } from "./common/CustomMonthPicker";
@@ -131,14 +135,14 @@ const FinanceReports: React.FC = () => {
     getLocalDateString()
   );
   const [activeTab, setActiveTab] = useState<
-    "pnl" | "budget" | "reconciliation" | "owner_history"
+    "pnl" | "budget" | "reconciliation" | "owner_history" | "period_archive"
   >(() => {
     if (typeof window !== "undefined") {
       try {
         const requested = window.sessionStorage.getItem("julias_finance_reports_tab");
-        if (requested === "owner_history") {
+        if (requested === "owner_history" || requested === "period_archive") {
           window.sessionStorage.removeItem("julias_finance_reports_tab");
-          return "owner_history";
+          return requested;
         }
       } catch {
         // ignore storage errors
@@ -146,21 +150,35 @@ const FinanceReports: React.FC = () => {
     }
     return "pnl";
   });
+  const [archiveYear, setArchiveYear] = useState<number>(() => {
+    const parsedYear = Number(period.slice(0, 4));
+    return Number.isFinite(parsedYear) && parsedYear >= 2020
+      ? parsedYear
+      : Number(getLocalPeriodString().slice(0, 4));
+  });
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      const requested = window.sessionStorage.getItem("julias_finance_reports_tab");
-      if (requested === "owner_history") {
+      const requestedTab = window.sessionStorage.getItem("julias_finance_reports_tab");
+      const hasCustomTab =
+        requestedTab === "owner_history" || requestedTab === "period_archive";
+      if (hasCustomTab && requestedTab) {
         window.sessionStorage.removeItem("julias_finance_reports_tab");
-        setActiveTab("owner_history");
+        setActiveTab(requestedTab);
       }
       const requestedPeriod = window.sessionStorage.getItem("julias_finance_reports_period");
       if (requestedPeriod && /^\d{4}-\d{2}$/.test(requestedPeriod)) {
         window.sessionStorage.removeItem("julias_finance_reports_period");
         setFilterMode("monthly");
         setPeriod(requestedPeriod);
-        setActiveTab("pnl");
+        const reqYear = Number(requestedPeriod.slice(0, 4));
+        if (Number.isFinite(reqYear) && reqYear >= 2020) {
+          setArchiveYear(reqYear);
+        }
+        if (!hasCustomTab) {
+          setActiveTab("pnl");
+        }
       }
     } catch {
       // ignore storage errors
@@ -509,6 +527,60 @@ const FinanceReports: React.FC = () => {
       purchaseOrders,
     ]
   );
+
+  const availableArchiveYears = useMemo(
+    () =>
+      extractAvailableArchiveYears({
+        currentYear: Number(getLocalPeriodString().slice(0, 4)) || new Date().getFullYear(),
+        closedPeriods,
+        dailySalesRecaps,
+        salesTransactions,
+        cashTransactions,
+      }),
+    [closedPeriods, dailySalesRecaps, salesTransactions, cashTransactions]
+  );
+
+  const archiveYearClosedCount = useMemo(() => {
+    const prefix = `${archiveYear}-`;
+    return closedPeriods.filter((c) => c.period?.startsWith(prefix)).length;
+  }, [closedPeriods, archiveYear]);
+
+  const yearlyArchiveRows = useMemo(() => {
+    if (activeTab !== "period_archive") return [];
+    return buildYearlyPeriodArchiveRows({
+      year: archiveYear,
+      currentPeriod: getLocalPeriodString(),
+      closedPeriods,
+      salesTransactions,
+      dailySalesRecaps,
+      cashTransactions,
+      expenseCategories,
+      recipes,
+      ingredients,
+      products,
+      stockOpnames,
+      stockOpnameItems,
+      purchaseOrders,
+      cashAccounts,
+      settings,
+    });
+  }, [
+    activeTab,
+    archiveYear,
+    closedPeriods,
+    salesTransactions,
+    dailySalesRecaps,
+    cashTransactions,
+    expenseCategories,
+    recipes,
+    ingredients,
+    products,
+    stockOpnames,
+    stockOpnameItems,
+    purchaseOrders,
+    cashAccounts,
+    settings,
+  ]);
 
   // ─── V-B. INDIKATOR KESEHATAN BIAYA F&B & BEP OMZET ───────────────────────
   const fnbHealth = useMemo(() => {
@@ -1011,7 +1083,19 @@ const FinanceReports: React.FC = () => {
               </div>
             </div>
 
-            <div className="shrink-0">
+            <div className="shrink-0 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const y = Number(period.slice(0, 4));
+                  if (Number.isFinite(y) && y >= 2020) setArchiveYear(y);
+                  setActiveTab("period_archive");
+                }}
+                className="w-full sm:w-auto flex items-center justify-center gap-1.5 bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 rounded-xl font-bold text-xs shadow-2xs transition-all cursor-pointer"
+              >
+                <Archive className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
+                <span>Arsip 12 Bulan</span>
+              </button>
               {isPeriodClosed ? (
                 canReopenPeriod ? (
                   <button
@@ -1176,6 +1260,28 @@ const FinanceReports: React.FC = () => {
         >
           <History className="w-4 h-4" />
           <span>Riwayat Bagi Laba &amp; Modal</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("period_archive")}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+            activeTab === "period_archive"
+              ? "bg-brand-600 text-white shadow-sm shadow-brand-600/20"
+              : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+          }`}
+        >
+          <Archive className="w-4 h-4" />
+          <span>Arsip &amp; Kunci Periode</span>
+          <span
+            className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
+              activeTab === "period_archive"
+                ? "bg-white/20 text-white"
+                : "bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200"
+            }`}
+          >
+            {archiveYearClosedCount}/12
+          </span>
         </button>
       </div>
 
@@ -2784,6 +2890,41 @@ const FinanceReports: React.FC = () => {
             setFilterMode("monthly");
             setPeriod(targetPeriod);
             setActiveTab("pnl");
+          }}
+        />
+      )}
+
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      {/* ── TAB 5: ARSIP & KUNCI PERIODE (12 BULAN) ──────────────────────── */}
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      {activeTab === "period_archive" && (
+        <PeriodArchiveTab
+          selectedYear={archiveYear}
+          availableYears={availableArchiveYears}
+          onChangeYear={setArchiveYear}
+          rows={yearlyArchiveRows}
+          activePeriod={period}
+          canManagePeriod={canManagePeriod}
+          canReopenPeriod={canReopenPeriod}
+          bookClosingDueDay={settings.bookClosingDueDay ?? 5}
+          onViewPnl={(targetPeriod) => {
+            setFilterMode("monthly");
+            setPeriod(targetPeriod);
+            setActiveTab("pnl");
+          }}
+          onRequestClose={(targetPeriod) => {
+            setFilterMode("monthly");
+            setPeriod(targetPeriod);
+            setCloseNotes("");
+            setPeriodConfirmAction("close");
+          }}
+          onRequestReopen={(targetPeriod) => {
+            setFilterMode("monthly");
+            setPeriod(targetPeriod);
+            setReopenReason("");
+            setReopenPin("");
+            setReopenError(null);
+            setPeriodConfirmAction("reopen");
           }}
         />
       )}

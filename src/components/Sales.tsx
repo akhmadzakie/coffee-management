@@ -16,7 +16,7 @@ import {
   validateCashDepositSubmission,
 } from "../utils/syncSanitizers";
 import { getPreviousPeriodString } from "../utils/financeMetrics";
-import { DailySalesRecap, PaymentAccountMapping } from "../types";
+import { DailySalesRecap, PaymentAccountMapping, ViewState } from "../types";
 import {
   PAYMENT_CHANNEL_DEFINITIONS,
   resolveEffectivePaymentAccountMapping,
@@ -109,7 +109,11 @@ interface PosOrderDetail {
   }>;
 }
 
-export const Sales = () => {
+interface SalesProps {
+  onNavigate?: (view: ViewState) => void;
+}
+
+export const Sales: React.FC<SalesProps> = ({ onNavigate }) => {
   const {
     salesTransactions,
     salesImportLogs,
@@ -3158,9 +3162,34 @@ export const Sales = () => {
                             buttonClassName="w-full py-2 px-3 text-xs bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700"
                           />
                           {isPeriodClosed(recapForm.date) && (
-                            <div className="mt-1.5 p-2 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 flex items-center gap-1.5 text-amber-800 dark:text-amber-300 text-[11px] font-semibold">
-                              <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                              <span>Periode bulan {getLocalPeriodFromTimestamp(recapForm.date)} sudah ditutup buku (Aturan #6).</span>
+                            <div className="mt-1.5 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-amber-800 dark:text-amber-300 text-[11px] font-semibold">
+                              <div className="flex items-center gap-1.5">
+                                <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                <span>Periode bulan {getLocalPeriodFromTimestamp(recapForm.date)} sudah ditutup buku.</span>
+                              </div>
+                              {onNavigate &&
+                                ["FINANCE", "MANAGER", "SUPER_ADMIN"].includes(currentUser?.role || "") && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      try {
+                                        window.sessionStorage.setItem("julias_finance_reports_tab", "period_archive");
+                                        window.sessionStorage.setItem(
+                                          "julias_finance_reports_period",
+                                          getLocalPeriodFromTimestamp(recapForm.date)
+                                        );
+                                      } catch {
+                                        // ignore storage errors
+                                      }
+                                      setIsAddRecapOpen(false);
+                                      setEditingRecapId(null);
+                                      onNavigate("finance_reports");
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+                                  >
+                                    Kelola Kunci Bulan →
+                                  </button>
+                                )}
                             </div>
                           )}
                         </div>

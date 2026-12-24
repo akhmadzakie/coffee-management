@@ -88,6 +88,8 @@ import {
   calculateRecommendedOjolPrice,
   resolveVariantOjolPrice,
   computeOjolNetMarginMetrics,
+  extractAvailableArchiveYears,
+  buildYearlyPeriodArchiveRows,
 } from "../src/utils/financeMetrics";
 import {
   sanitizeIngredientRecord,
@@ -7964,6 +7966,134 @@ test("60b. evaluateBackupHealthAlert membedakan FAILED, NOT_CONFIGURED, STALE, d
   );
   assert.strictEqual(healthy.shouldShowBanner, false);
   assert.strictEqual(healthy.severity, "OK");
+});
+
+// -------------------------------------------------------------
+// SUITE 61: 12-Month Period Archive & Lock Helpers
+// -------------------------------------------------------------
+console.log("\n=== SUITE 61: 12-Month Period Archive & Lock Helpers ===");
+
+test("61a. extractAvailableArchiveYears mengurutkan tahun unik descending termasuk tahun berjalan", () => {
+  const years = extractAvailableArchiveYears({
+    currentYear: 2026,
+    closedPeriods: [
+      { id: "cp-1", period: "2024-12", closedAt: "2025-01-05T00:00:00.000Z", closedBy: "Manager" },
+      { id: "cp-2", period: "2025-06", closedAt: "2025-07-05T00:00:00.000Z", closedBy: "Manager" },
+    ],
+    dailySalesRecaps: [
+      {
+        id: "rec-1",
+        date: "2025-03-10",
+        cashAmount: 100000,
+        qrisAmount: 0,
+        edcAmount: 0,
+        transferAmount: 0,
+        onlineDeliveryAmount: 0,
+        totalGross: 100000,
+        totalNet: 100000,
+        recordedBy: "Kasir",
+        createdAt: "2025-03-10T01:00:00.000Z",
+      } as any,
+    ],
+    cashTransactions: [
+      {
+        id: "ct-1",
+        accountId: "acc-1",
+        type: "CASH_IN",
+        date: "2026-08-01T01:00:00.000Z",
+        amount: 50000,
+        description: "Tes",
+      } as any,
+    ],
+  });
+  assert.deepStrictEqual(years, [2026, 2025, 2024]);
+});
+
+test("61b. buildYearlyPeriodArchiveRows memetakan 12 bulan, status, dan memprioritaskan snapshot terkunci", () => {
+  const rows = buildYearlyPeriodArchiveRows({
+    year: 2026,
+    currentPeriod: "2026-06",
+    closedPeriods: [
+      {
+        id: "cp-2026-05",
+        period: "2026-05",
+        closedBy: "Manager Julia",
+        closedAt: "2026-06-05T03:00:00.000Z",
+        notes: "Final Mei",
+        snapshot: {
+          netSales: 85000000,
+          effectiveCOGS: 25000000,
+          grossProfit: 60000000,
+          totalOPEX: 30000000,
+          netProfit: 30000000,
+          ownerPriveTotal: 10000000,
+          savingsDepositTotal: 5000000,
+          capexExpense: 0,
+          ownerSharePercent: 70,
+          reserveSharePercent: 30,
+          investorSharePercent: 0,
+          ownerShareAmount: 21000000,
+          reserveShareAmount: 9000000,
+          investorShareAmount: 0,
+          ownerRemainingEntitlement: 11000000,
+          endingOperationalBalance: 20000000,
+          endingSavingsBalance: 15000000,
+          capturedAt: "2026-06-05T03:00:00.000Z",
+        },
+      },
+    ],
+    salesTransactions: [
+      {
+        id: "st-may-live",
+        date: "2026-05-10",
+        menuName: "Kopi Susu",
+        quantitySold: 2,
+        totalPrice: 999999,
+      } as any,
+      {
+        id: "st-jun-live",
+        date: "2026-06-12",
+        menuName: "Kopi Susu",
+        quantitySold: 3,
+        totalPrice: 75000,
+      } as any,
+    ],
+    cashTransactions: [],
+    expenseCategories: [],
+    settings: {
+      profitShareOwnerPercent: 70,
+      profitShareReservePercent: 30,
+      profitShareInvestorPercent: 0,
+    } as any,
+  });
+
+  assert.strictEqual(rows.length, 12);
+  assert.strictEqual(rows[0].period, "2026-01");
+  assert.strictEqual(rows[0].status, "OPEN");
+  assert.strictEqual(rows[0].hasActivity, false);
+
+  const may = rows[4];
+  assert.strictEqual(may.period, "2026-05");
+  assert.strictEqual(may.status, "CLOSED");
+  assert.strictEqual(may.isClosed, true);
+  assert.strictEqual(may.hasSnapshot, true);
+  assert.strictEqual(may.netSales, 85000000);
+  assert.strictEqual(may.netProfit, 30000000);
+  assert.strictEqual(may.ownerShareAmount, 21000000);
+  assert.strictEqual(may.closedBy, "Manager Julia");
+
+  const jun = rows[5];
+  assert.strictEqual(jun.period, "2026-06");
+  assert.strictEqual(jun.status, "ACTIVE");
+  assert.strictEqual(jun.isClosed, false);
+  assert.strictEqual(jun.hasActivity, true);
+  assert.strictEqual(jun.netSales, 75000);
+
+  const jul = rows[6];
+  assert.strictEqual(jul.period, "2026-07");
+  assert.strictEqual(jul.status, "FUTURE");
+  assert.strictEqual(jul.hasActivity, false);
+  assert.strictEqual(jul.netSales, 0);
 });
 
 // -------------------------------------------------------------

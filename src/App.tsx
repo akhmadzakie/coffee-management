@@ -398,7 +398,7 @@ function AppContent() {
       case "inventory":
         return <Inventory onNavigate={handleSafeViewChange} />;
       case "import_sales":
-        return <Sales />;
+        return <Sales onNavigate={handleSafeViewChange} />;
       case "cash_flow":
         return <CashFlow onNavigate={handleSafeViewChange} />;
       case "audit_log":

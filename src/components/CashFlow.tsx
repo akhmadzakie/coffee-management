@@ -3109,11 +3109,36 @@ export const CashFlow: React.FC<CashFlowProps> = ({ onNavigate }) => {
                 <form onSubmit={handleTrxSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
                   <div className="p-4 sm:p-6 space-y-4 overflow-y-auto custom-scrollbar flex-1 min-h-0 overscroll-contain">
                   {closedPeriods.some((p: any) => p.period === formDate.slice(0, 7)) && (
-                    <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-2">
-                      <Lock className="w-4 h-4 shrink-0" />
-                      <span>
-                        Periode ({formDate.slice(0, 7)}) sudah ditutup buku. Pilih tanggal pada periode terbuka untuk menyimpan transaksi.
-                      </span>
+                    <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs font-semibold text-rose-700 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Lock className="w-4 h-4 shrink-0" />
+                        <span>
+                          Periode ({formDate.slice(0, 7)}) sudah ditutup buku. Pilih tanggal pada periode terbuka untuk menyimpan transaksi.
+                        </span>
+                      </div>
+                      {onNavigate &&
+                        ["FINANCE", "MANAGER", "SUPER_ADMIN"].includes(currentUser?.role || "") && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              try {
+                                window.sessionStorage.setItem("julias_finance_reports_tab", "period_archive");
+                                window.sessionStorage.setItem(
+                                  "julias_finance_reports_period",
+                                  formDate.slice(0, 7)
+                                );
+                              } catch {
+                                // ignore storage errors
+                              }
+                              setIsModalOpen(false);
+                              setEditingTrx(null);
+                              onNavigate("finance_reports");
+                            }}
+                            className="shrink-0 px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            Kelola Kunci Bulan →
+                          </button>
+                        )}
                     </div>
                   )}
                   {/* Type Toggle Sliding Pill */}

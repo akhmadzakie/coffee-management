@@ -16,6 +16,7 @@ import {
   PurchaseOrder,
   Recipe,
   SalesTransaction,
+  Settings,
   StockMovement,
   StockOpname,
   StockOpnameItem,
@@ -3717,4 +3718,252 @@ export function computeOjolNetMarginMetrics(params: {
     effectiveFoodCostPercent,
     isLoss: netProfit < 0,
   };
+}
+
+// ─── 12-MONTH PERIOD ARCHIVE & LOCK OVERVIEW ────────────────────────────────
+
+export type PeriodArchiveStatus = "CLOSED" | "OPEN" | "ACTIVE" | "FUTURE";
+
+export interface YearlyPeriodArchiveRow {
+  period: string; // YYYY-MM
+  monthIndex: number; // 1..12
+  monthLabel: string; // Januari..Desember
+  status: PeriodArchiveStatus;
+  isClosed: boolean;
+  hasSnapshot: boolean;
+  hasActivity: boolean;
+  netSales: number;
+  netProfit: number;
+  ownerShareAmount: number;
+  ownerPriveTotal: number;
+  closedBy?: string;
+  closedAt?: string;
+  notes?: string;
+}
+
+const ARCHIVE_MONTH_LABELS_ID = [
+  "Januari",
+  "Februari",
+  "Maret",
+  "April",
+  "Mei",
+  "Juni",
+  "Juli",
+  "Agustus",
+  "September",
+  "Oktober",
+  "November",
+  "Desember",
+];
+
+function extractYearFromDateLike(raw: string | undefined | null): number | null {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  const ymdMatch = /^(\d{4})[-/]/.exec(trimmed);
+  if (ymdMatch) {
+    const y = Number(ymdMatch[1]);
+    return y >= 2020 && y <= 2100 ? y : null;
+  }
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed)) return null;
+  const localYmd = getLocalDateString(new Date(parsed));
+  const y = Number(localYmd.slice(0, 4));
+  return y >= 2020 && y <= 2100 ? y : null;
+}
+
+function getLocalYmFromDateLike(raw: string | undefined | null): string {
+  if (!raw || typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}/.test(trimmed)) {
+    return trimmed.slice(0, 7);
+  }
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed)) return "";
+  return getLocalDateString(new Date(parsed)).slice(0, 7);
+}
+
+/**
+ * Collects all available 4-digit archive years sorted descending.
+ */
+export function extractAvailableArchiveYears(params: {
+  currentYear: number;
+  closedPeriods?: ClosedPeriod[];
+  dailySalesRecaps?: DailySalesRecap[];
+  salesTransactions?: SalesTransaction[];
+  cashTransactions?: CashTransaction[];
+}): number[] {
+  const years = new Set<number>();
+  if (Number.isFinite(params.currentYear) && params.currentYear >= 2020 && params.currentYear <= 2100) {
+    years.add(Math.round(params.currentYear));
+  }
+  for (const cp of params.closedPeriods || []) {
+    const y = extractYearFromDateLike(cp.period);
+    if (y !== null) years.add(y);
+  }
+  for (const rec of params.dailySalesRecaps || []) {
+    const y = extractYearFromDateLike(rec.date);
+    if (y !== null) years.add(y);
+  }
+  for (const st of params.salesTransactions || []) {
+    const y = extractYearFromDateLike(st.date);
+    if (y !== null) years.add(y);
+  }
+  for (const ct of params.cashTransactions || []) {
+    const y = extractYearFromDateLike(ct.date);
+    if (y !== null) years.add(y);
+  }
+  return Array.from(years).sort((a, b) => b - a);
+}
+
+/**
+ * Builds a unified 12-month (Jan..Dec) overview for a given year.
+ * Closed periods prioritize frozen snapshot figures; open/active months compute live summaries.
+ */
+export function buildYearlyPeriodArchiveRows(params: {
+  year: number;
+  currentPeriod: string;
+  closedPeriods: ClosedPeriod[];
+  salesTransactions: SalesTransaction[];
+  dailySalesRecaps?: DailySalesRecap[];
+  cashTransactions: CashTransaction[];
+  expenseCategories: ExpenseCategory[];
+  recipes?: Recipe[];
+  ingredients?: Ingredient[];
+  products?: Product[];
+  stockOpnames?: StockOpname[];
+  stockOpnameItems?: StockOpnameItem[];
+  purchaseOrders?: PurchaseOrder[];
+  cashAccounts?: CashAccount[];
+  settings?: Settings;
+}): YearlyPeriodArchiveRow[] {
+  const safeYear = Math.round(Number(params.year) || Number(params.currentPeriod.slice(0, 4)) || 2026);
+  const closedMap = new Map<string, ClosedPeriod>();
+  for (const cp of params.closedPeriods || []) {
+    if (cp?.period) closedMap.set(cp.period, cp);
+  }
+
+  const cashByYm = new Map<string, CashTransaction[]>();
+  const activeYms = new Set<string>();
+
+  for (const tx of params.cashTransactions || []) {
+    const ym = getLocalYmFromDateLike(tx.date);
+    if (!ym.startsWith(`${safeYear}-`)) continue;
+    activeYms.add(ym);
+    const list = cashByYm.get(ym);
+    if (list) list.push(tx);
+    else cashByYm.set(ym, [tx]);
+  }
+  for (const rec of params.dailySalesRecaps || []) {
+    const ym = getLocalYmFromDateLike(rec.date);
+    if (ym.startsWith(`${safeYear}-`)) activeYms.add(ym);
+  }
+  for (const st of params.salesTransactions || []) {
+    const ym = getLocalYmFromDateLike(st.date);
+    if (ym.startsWith(`${safeYear}-`)) activeYms.add(ym);
+  }
+
+  const rows: YearlyPeriodArchiveRow[] = [];
+
+  for (let m = 1; m <= 12; m++) {
+    const mm = String(m).padStart(2, "0");
+    const ym = `${safeYear}-${mm}`;
+    const closedRecord = closedMap.get(ym);
+
+    const status: PeriodArchiveStatus = closedRecord
+      ? "CLOSED"
+      : ym === params.currentPeriod
+      ? "ACTIVE"
+      : ym > params.currentPeriod
+      ? "FUTURE"
+      : "OPEN";
+
+    if (closedRecord?.snapshot) {
+      const snap = closedRecord.snapshot;
+      rows.push({
+        period: ym,
+        monthIndex: m,
+        monthLabel: ARCHIVE_MONTH_LABELS_ID[m - 1] || mm,
+        status,
+        isClosed: true,
+        hasSnapshot: true,
+        hasActivity: true,
+        netSales: Math.round(Number(snap.netSales) || 0),
+        netProfit: Math.round(Number(snap.netProfit) || 0),
+        ownerShareAmount: Math.round(Number(snap.ownerShareAmount) || 0),
+        ownerPriveTotal: Math.round(Number(snap.ownerPriveTotal) || 0),
+        closedBy: closedRecord.closedBy,
+        closedAt: closedRecord.closedAt,
+        notes: closedRecord.notes,
+      });
+      continue;
+    }
+
+    const monthHasData = activeYms.has(ym);
+    if (status === "FUTURE" && !monthHasData) {
+      rows.push({
+        period: ym,
+        monthIndex: m,
+        monthLabel: ARCHIVE_MONTH_LABELS_ID[m - 1] || mm,
+        status,
+        isClosed: false,
+        hasSnapshot: false,
+        hasActivity: false,
+        netSales: 0,
+        netProfit: 0,
+        ownerShareAmount: 0,
+        ownerPriveTotal: 0,
+      });
+      continue;
+    }
+
+    const summary = computePeriodFinancialSummary({
+      period: ym,
+      salesTransactions: params.salesTransactions,
+      dailySalesRecaps: params.dailySalesRecaps,
+      cashTransactions: params.cashTransactions,
+      expenseCategories: params.expenseCategories,
+      recipes: params.recipes,
+      ingredients: params.ingredients,
+      products: params.products,
+      stockOpnames: params.stockOpnames,
+      stockOpnameItems: params.stockOpnameItems,
+      purchaseOrders: params.purchaseOrders,
+      cashAccounts: params.cashAccounts,
+    });
+
+    const allocation = computeOwnerProfitAllocation({
+      netProfit: summary.netProfit,
+      cashTransactions: cashByYm.get(ym) || [],
+      cashAccounts: params.cashAccounts || [],
+      expenseCategories: params.expenseCategories,
+      ownerPercent: params.settings?.profitShareOwnerPercent,
+      reservePercent: params.settings?.profitShareReservePercent,
+      investorPercent: params.settings?.profitShareInvestorPercent,
+    });
+
+    const hasActivity =
+      summary.netSales !== 0 ||
+      summary.totalOPEX !== 0 ||
+      summary.effectiveCOGS !== 0 ||
+      allocation.ownerPriveTotal !== 0;
+
+    rows.push({
+      period: ym,
+      monthIndex: m,
+      monthLabel: ARCHIVE_MONTH_LABELS_ID[m - 1] || mm,
+      status,
+      isClosed: Boolean(closedRecord),
+      hasSnapshot: false,
+      hasActivity,
+      netSales: Math.round(Number(summary.netSales) || 0),
+      netProfit: Math.round(Number(summary.netProfit) || 0),
+      ownerShareAmount: Math.round(Number(allocation.ownerShareAmount) || 0),
+      ownerPriveTotal: Math.round(Number(allocation.ownerPriveTotal) || 0),
+      closedBy: closedRecord?.closedBy,
+      closedAt: closedRecord?.closedAt,
+      notes: closedRecord?.notes,
+    });
+  }
+
+  return rows;
 }
